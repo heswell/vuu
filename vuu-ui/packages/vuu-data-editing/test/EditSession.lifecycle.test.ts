@@ -213,6 +213,80 @@ describe("EditSession lifecycle", () => {
     });
   });
 
+  it("blocks new-row completion and submission when an optional column has an invalid value", async () => {
+    const addRow = vi.fn<AddRow>().mockResolvedValue(SUCCESS);
+    editSession = new EditSession({
+      dataSource: new MockDataSource(endEdit, createSession, editCell, addRow),
+    });
+    editSession.configureNewRow(["id", "name", "quantity"], ["id", "name"]);
+    editSession.setNewRowValue("id", 7);
+    editSession.setNewRowError("quantity", "Invalid quantity");
+    editSession.setNewRowValue("name", "Alice");
+
+    expect(editSession.isNewRowComplete()).toBe(false);
+
+    await expect(editSession.addNewRow()).resolves.toEqual(SUCCESS);
+    expect(addRow).not.toHaveBeenCalled();
+    expect(editSession.newRowState.errors).toEqual({
+      quantity: "Invalid quantity",
+    });
+
+    // Clearing the optional column value clears its error and allows submission
+    editSession.setNewRowValue("quantity", undefined);
+    expect(editSession.newRowState.errors).toEqual({});
+    expect(editSession.newRowState.values).toEqual({ id: 7, name: "Alice" });
+    expect(editSession.isNewRowComplete()).toBe(true);
+
+    await expect(editSession.addNewRow()).resolves.toEqual(SUCCESS);
+    expect(addRow).toHaveBeenCalledWith({ id: 7, name: "Alice" });
+  });
+
+  it("reports a server rejection against the final column and allows a retry", async () => {
+    const addRow = vi
+      .fn<AddRow>()
+      .mockResolvedValueOnce({
+        errorMessage: "Insert rejected",
+        type: "ERROR_RESULT",
+      })
+      .mockResolvedValue(SUCCESS);
+    editSession = new EditSession({
+      dataSource: new MockDataSource(endEdit, createSession, editCell, addRow),
+    });
+    editSession.configureNewRow(["id", "name"]);
+    editSession.setNewRowValue("id", 7);
+    editSession.setNewRowValue("name", "Alice");
+
+    await expect(editSession.addNewRow()).resolves.toMatchObject({
+      type: "ERROR_RESULT",
+    });
+    expect(editSession.newRowState).toMatchObject({
+      errors: { name: "Insert rejected" },
+      rowErrorColumn: "name",
+    });
+
+    await expect(editSession.addNewRow()).resolves.toEqual(SUCCESS);
+    expect(addRow).toHaveBeenCalledTimes(2);
+    expect(editSession.newRowState.errors).toEqual({});
+  });
+
+  it("clears a server rejection when any draft value changes", async () => {
+    const addRow = vi.fn<AddRow>().mockResolvedValue({
+      errorMessage: "Insert rejected",
+      type: "ERROR_RESULT",
+    });
+    editSession = new EditSession({
+      dataSource: new MockDataSource(endEdit, createSession, editCell, addRow),
+    });
+    editSession.configureNewRow(["id", "name"]);
+    editSession.setNewRowValue("id", 7);
+    editSession.setNewRowValue("name", "Alice");
+    await editSession.addNewRow();
+
+    editSession.setNewRowValue("id", 8);
+    expect(editSession.newRowState.errors).toEqual({});
+    expect(editSession.newRowState.rowErrorColumn).toBeUndefined();
+  });
+
   it("prevents duplicate new-row submissions", async () => {
     const pendingAdd = deferred<RpcResultSuccess>();
     const addRow = vi.fn<AddRow>().mockReturnValue(pendingAdd.promise);
@@ -629,5 +703,46 @@ describe("EditSession lifecycle", () => {
 
     expect(states).toEqual(["dirty"]);
     expect(editSession.editState).toBe("dirty");
+  });
+
+  it("automatically ends the edit session without calling endEditSession when the session datasource unsubscribes", async () => {
+    const sessionListeners = new Map<string, () => void>();
+    const sessionEnd = vi.fn<EndEdit>();
+    const sessionDataSource = {
+      status: "subscribed",
+      editCell: vi.fn<EditCell>().mockResolvedValue(SUCCESS),
+      endEditSession: sessionEnd,
+      on: vi.fn((event: string, listener: () => void) => {
+        sessionListeners.set(event, listener);
+      }),
+      removeListener: vi.fn((event: string) => {
+        sessionListeners.delete(event);
+      }),
+    } as unknown as DataSource;
+    const sourceDataSource = new MockDataSource(
+      vi.fn<EndEdit>(),
+      vi.fn<CreateSession>().mockResolvedValue(sessionDataSource),
+    );
+    editSession = new EditSession({
+      dataSource: sourceDataSource as unknown as DataSource,
+    });
+
+    await editSession.begin();
+    await editSession.commit("row-1", "price", 100, 101, true);
+    expect(editSession.inEditMode).toBe(true);
+    expect(editSession.editState).toBe("dirty");
+
+    (sessionDataSource as { status: string }).status = "unsubscribed";
+    sessionListeners.get("unsubscribed")?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(sessionEnd).not.toHaveBeenCalled();
+    expect(editSession.lifecycle).toEqual({ status: "idle" });
+    expect(editSession.inEditMode).toBe(false);
+    expect(editSession.sessionDataSource).toBeUndefined();
+    expect(editSession.dataSource).toBe(sourceDataSource);
+    expect(editSession.editState).toBe("clean");
+    expect(editSession.editCount).toBe(0);
   });
 });

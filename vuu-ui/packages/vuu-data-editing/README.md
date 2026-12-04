@@ -4,6 +4,41 @@ Shared data editing APIs, state management, and React components for VUU UI.
 
 This package coordinates edit-session state with editable data sources (both in-memory and remote Vuu session tables) and provides React hooks and UI controls for table editing.
 
+## Quick start
+
+Most applications don't need to assemble the pieces in this package by hand.
+`@vuu-ui/vuu-table-extras` provides ready-made patterns built on it:
+
+```tsx
+import { EditableTableContainer } from "@vuu-ui/vuu-table-extras";
+
+// Edit options live on the column descriptors, e.g. { name: "ric", editable: false }
+<EditableTableContainer
+  allowDelete
+  config={{ columns }}
+  dataSource={dataSource}
+  showInlineAddRow
+/>
+
+// The selected row in a generated form beside the table
+<EditableTableContainer config={{ columns }} dataSource={dataSource} editStrategy="form" />
+```
+
+See the Data Editing guides in the showcase (_Docs / DataEditing_, source in
+[`showcase/src/examples/Docs/DataEditing`](../../showcase/src/examples/Docs/DataEditing/)), starting
+with [Getting started](../../showcase/src/examples/Docs/DataEditing/01-GettingStarted.mdx), and the
+_DataEditing_ examples in the showcase.
+
+## Layers
+
+| Layer | Use it when | APIs |
+| ----- | ----------- | ---- |
+| Pattern components (`@vuu-ui/vuu-table-extras`) | A standard editing UI fits. | `EditableTableContainer` (inline or form editing), `useBulkEditDialog` |
+| Composable hooks and components (this package) | You need your own layout or behaviour. | `useEditableTable`, `useEditableColumns`, `useEditForm`, `EditForm`, `CreateRowForm`, `EditButtons`, `useConfirmDiscard`, `useEditSessionState`, `useLookupOptions` |
+| Primitives (this package) | You are building a new pattern. | `EditSession`, `DirectEditSession`, `DataEditingProvider`, `EditModeProvider` |
+
+The rest of this document describes the primitives and how they work.
+
 ---
 
 ## Table of Contents
@@ -148,13 +183,14 @@ A cell is considered edited only when `originalValue !== editedValue && isValid 
 ### New Row Flow (`addNewRow` / `addRow`)
 
 1. **Configure**: `editSession.configureNewRow(columns, requiredColumns)` defines the expected column inputs.
-2. **Draft**: `editSession.setNewRowValue(column, value)` updates `#newRowState.values`.
-3. **Submit**: `editSession.addNewRow()` validates required columns and delegates to `addRow()`.
+2. **Draft**: `editSession.setNewRowValue(column, value)` updates `#newRowState.values` (or removes the column entry if cleared to `undefined`/`""`) and clears any recorded error for `column`. `editSession.setNewRowError(column, errorMessage)` records a validation error in `#newRowState.errors` and `editSession.clearNewRowError(column)` clears it on cancel.
+3. **Submit**: `editSession.addNewRow()` validates required columns and checks that `#newRowState.errors` is empty before delegating to `addRow()`.
 4. **`addRow(rowData)`**:
    - Calls `dataSource.addRow(rowData)` with `#rowDefaults` merged in.
    - On success, extracts the row key directly from the response map (`response.data.key`) and records it in `#addedRowKeys`.
    - Increments `addCount`.
    - Resets new-row form draft and increments `draftRevision`.
+5. **Rejection**: if the server rejects the row, the draft is kept and the message is stored in `errors` under `rowErrorColumn` (the final column, where an inline add row shows it). Forms show it in their error banner. The next change to the draft clears it.
 
 ### Row Deletions (`deleteSelectedRows`)
 
@@ -190,8 +226,9 @@ editSession.undoRowChange(key, action);
 
 - **`end(saveChanges = false, force = false)`**:
   - Transitions lifecycle to `"ending"`.
-  - Calls `dataSource.endEditSession(saveChanges, force)`.
+  - Calls `dataSource.endEditSession(saveChanges, force)` (skipped when discarding an already-unsubscribed session DataSource).
   - On success: clears all edits, resets counters, unsubscribes session DataSource, transitions to `"idle"`.
+  - **Session Disconnection / Unsubscribe**: When a WebSocket disconnects, `ServerProxy` drops session-table viewports and posts `subscribe-failed`. The session DataSource emits `"unsubscribed"`, `EditSession` automatically ends the session locally (`end(false)`) without issuing `endEditSession`, and `useEditableTable` invokes `onCancel` to exit edit mode back to view mode.
   - **Stale Updates (`StaleUpdateError`)**: If the server rejects the commit due to concurrent edits, lifecycle transitions to `error { operation: "end" }` and `editState` becomes `"stale"`. The user can force-save with `end(true, true)`.
 
 ---

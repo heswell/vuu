@@ -8,7 +8,11 @@ import {
   FilterContainerColumnFilter,
   FilterContainerProps,
   FilterDisplay,
+  FilterProvider,
+  useFilterContextMenu,
+  useSavedFilters,
 } from "@vuu-ui/vuu-filters";
+import { ContextMenuProvider } from "@vuu-ui/vuu-context-menu";
 import { Table } from "@vuu-ui/vuu-table";
 import { DataSourceStats } from "@vuu-ui/vuu-table-extras";
 import { ColumnDescriptor } from "@vuu-ui/vuu-table-types";
@@ -25,7 +29,7 @@ import {
   toColumnName,
   useData,
 } from "@vuu-ui/vuu-utils";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { DemoTableContainer } from "../Table/DemoTableContainer";
 import { FilterContainerFilter } from "@vuu-ui/vuu-filter-types";
 import {
@@ -235,6 +239,8 @@ export const WithSimpleFilter = () => (
     filter={{ column: "currency", op: "=", value: "GBP" }}
   />
 );
+
+/** @title With multi clause filter */
 export const WithMultiCLauseFilter = () => (
   <SimpleFilterContainerTemplate
     filter={{
@@ -450,39 +456,54 @@ const allColumnTypesColumnsByName = getColumnsByNameForFilter(
   getColumnsByName(allColumnTypesTableColumns),
 );
 
+/**
+ * The filter is held by FilterProvider, so the FilterContainer and the Table
+ * context menu ('Set filter', 'Add to filter', 'Clear filter' etc) both
+ * read and update the same filter.
+ */
 const AllColumnTypesTemplate = ({
   filter: filterProp,
   showOperatorPicker = false,
 }: Pick<FilterContainerProps, "filter"> &
   Pick<ColumnFilterProps, "showOperatorPicker">) => {
-  const [filter, setFilter] =
-    useState<FilterContainerProps["filter"]>(filterProp);
+  const { clearCurrentFilter, currentFilter, setCurrentFilter } =
+    useSavedFilters();
+  const filter = currentFilter.filter ?? undefined;
 
-  const dataSource = useMemo(() => {
-    const dataSource = createDataSourceWithTwins(instrumentsExtendedColumns);
+  useEffect(() => {
     if (filterProp) {
-      dataSource.setFilter(filterProp);
+      setCurrentFilter(filterProp);
     }
-    return dataSource;
-  }, [filterProp]);
+  }, [filterProp, setCurrentFilter]);
+
+  const dataSource = useMemo(
+    () => createDataSourceWithTwins(instrumentsExtendedColumns),
+    [],
+  );
+
+  useMemo(() => {
+    if (filter) {
+      dataSource.setFilter(filter);
+    } else {
+      dataSource.clearFilter?.();
+    }
+  }, [dataSource, filter]);
 
   const config = useMemo(
     () => ({ columns: allColumnTypesTableColumns, rowSeparators: true }),
     [],
   );
 
+  const filterContextMenuProps = useFilterContextMenu({
+    filterColumns: allColumnTypesFilterColumns.map(toColumnName),
+  });
+
   const onFilterApplied = useCallback<FilterAppliedHandler>(
     (filter) => {
-      dataSource.setFilter?.(filter);
-      setFilter(filter as FilterContainerProps["filter"]);
+      setCurrentFilter(filter as FilterContainerFilter);
     },
-    [dataSource],
+    [setCurrentFilter],
   );
-
-  const onFilterCleared = useCallback(() => {
-    dataSource.clearFilter?.();
-    setFilter(undefined);
-  }, [dataSource]);
 
   return (
     <DataSourceProvider dataSource={dataSource}>
@@ -490,7 +511,7 @@ const AllColumnTypesTemplate = ({
         <FilterContainer
           filter={filter}
           onFilterApplied={onFilterApplied}
-          onFilterCleared={onFilterCleared}
+          onFilterCleared={clearCurrentFilter}
           style={{
             display: "flex",
             flexDirection: "column",
@@ -526,13 +547,15 @@ const AllColumnTypesTemplate = ({
             dataSource={dataSource}
             style={{ flex: "0 0 32px" }}
           />
-          <Table
-            config={config}
-            dataSource={dataSource}
-            height={500}
-            renderBufferSize={20}
-            width={1100}
-          />
+          <ContextMenuProvider {...filterContextMenuProps}>
+            <Table
+              config={config}
+              dataSource={dataSource}
+              height={500}
+              renderBufferSize={20}
+              width={1100}
+            />
+          </ContextMenuProvider>
         </div>
       </div>
     </DataSourceProvider>
@@ -544,25 +567,151 @@ const AllColumnTypesTemplate = ({
  * columns display fewer decimals than they hold, a value entered as displayed
  * matches every row that displays that value.
  */
-export const AllColumnTypes = () => <AllColumnTypesTemplate />;
+export const AllColumnTypes = () => (
+  <FilterProvider>
+    <AllColumnTypesTemplate />
+  </FilterProvider>
+);
 
 export const AllColumnTypesWithOperators = () => (
-  <AllColumnTypesTemplate showOperatorPicker />
+  <FilterProvider>
+    <AllColumnTypesTemplate showOperatorPicker />
+  </FilterProvider>
 );
 
+const fxRateFilter: FilterContainerFilter = {
+  column: "fxRate",
+  op: "=",
+  value: "1.23",
+  extendedOptions: {
+    type: "ScaledDecimal",
+    scale: 6,
+    decimals: 2,
+    roundingRule: "round",
+  },
+};
+
 export const AllColumnTypesWithScaledDecimalFilter = () => (
-  <AllColumnTypesTemplate
-    filter={{
-      column: "fxRate",
-      op: "=",
-      value: "1.23",
-      extendedOptions: {
-        type: "ScaledDecimal",
-        scale: 6,
-        decimals: 2,
-        roundingRule: "round",
-      },
-    }}
-    showOperatorPicker
-  />
+  <FilterProvider>
+    <AllColumnTypesTemplate filter={fxRateFilter} showOperatorPicker />
+  </FilterProvider>
 );
+
+const instrumentsExtendedSchema = getSchema("instrumentsExtended");
+
+/**
+ * A Table of instrumentsExtended with a FilterContainer to the left, offering
+ * filters on columns of different data types.
+ */
+export const FilterContainerWithTable = () => {
+  const { VuuDataSource } = useData();
+
+  const [columns, [currency, exchange, side, supported, lotSize, price]] =
+    useMemo<[ColumnDescriptor[], ColumnDescriptor[]]>(() => {
+      const filterColumns: ColumnDescriptor[] = [
+        { name: "currency", serverDataType: "string" },
+        { name: "exchange", serverDataType: "string" },
+        { name: "side", serverDataType: "char" },
+        { name: "supported", serverDataType: "boolean" },
+        { name: "lotSize", serverDataType: "int" },
+        { name: "price", serverDataType: "double" },
+      ];
+      const tableColumns: ColumnDescriptor[] = [
+        { name: "bbg", serverDataType: "string" },
+        { name: "description", serverDataType: "string", width: 200 },
+        ...filterColumns,
+      ];
+      return [tableColumns, filterColumns];
+    }, []);
+
+  const dataSource = useMemo(
+    () =>
+      new VuuDataSource({
+        columns: instrumentsExtendedSchema.columns.map(toColumnName),
+        table: instrumentsExtendedSchema.table,
+      }),
+    [VuuDataSource],
+  );
+
+  const table = instrumentsExtendedSchema.table;
+
+  const config = useMemo(() => ({ columns }), [columns]);
+
+  const onFilterApplied = useCallback<
+    FilterAppliedHandler<FilterContainerFilter>
+  >(
+    (filter) => {
+      dataSource.setFilter?.(filter);
+    },
+    [dataSource],
+  );
+
+  const onFilterCleared = useCallback(() => {
+    dataSource.clearFilter?.();
+  }, [dataSource]);
+
+  return (
+    <div style={{ display: "flex", height: "100vh", width: "100vw" }}>
+      <DataSourceProvider dataSource={dataSource}>
+        <FilterContainer
+          onFilterApplied={onFilterApplied}
+          onFilterCleared={onFilterCleared}
+          style={{
+            display: "flex",
+            flex: "0 0 280px",
+            flexDirection: "column",
+            gap: 12,
+            justifyContent: "flex-start",
+            padding: 12,
+          }}
+        >
+          <FormField data-testid="filter-currency">
+            <FormFieldLabel>Currency</FormFieldLabel>
+            <FilterContainerColumnFilter
+              TypeaheadProps={typeaheadPropsZero}
+              column={currency}
+              table={table}
+            />
+          </FormField>
+          <FormField data-testid="filter-exchange">
+            <FormFieldLabel>Exchange</FormFieldLabel>
+            <FilterContainerColumnFilter
+              TypeaheadProps={typeaheadPropsZero}
+              column={exchange}
+              table={table}
+            />
+          </FormField>
+          <FormField data-testid="filter-side">
+            <FormFieldLabel>Side</FormFieldLabel>
+            <FilterContainerColumnFilter
+              column={side}
+              table={table}
+              values={["B", "S"]}
+              variant="toggle"
+            />
+          </FormField>
+          <FormField data-testid="filter-supported">
+            <FormFieldLabel>Supported</FormFieldLabel>
+            <FilterContainerColumnFilter
+              column={supported}
+              table={table}
+              variant="toggle"
+            />
+          </FormField>
+          <FormField data-testid="filter-lotSize">
+            <FormFieldLabel>Lot Size</FormFieldLabel>
+            <FilterContainerColumnFilter column={lotSize} />
+          </FormField>
+          <FormField data-testid="filter-price">
+            <FormFieldLabel>Price</FormFieldLabel>
+            <FilterContainerColumnFilter column={price} operator=">" />
+          </FormField>
+          <DataSourceStats dataSource={dataSource} />
+        </FilterContainer>
+      </DataSourceProvider>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <Table config={config} dataSource={dataSource} height="100%" />
+      </div>
+    </div>
+  );
+};

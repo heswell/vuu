@@ -1,31 +1,66 @@
-import {
+import type {
   ColumnFilterChangeHandler,
   ColumnFilterCommitHandler,
   ColumnFilterOp,
   ColumnFilterValue,
   ExtendedFilterOptions,
 } from "@vuu-ui/vuu-filter-types";
-import { ColumnDescriptor } from "@vuu-ui/vuu-table-types";
-import { InputProps, useControlled } from "@salt-ds/core";
+import type { ColumnDescriptor } from "@vuu-ui/vuu-table-types";
+import { type InputProps, useControlled } from "@salt-ds/core";
 import {
-  ChangeEventHandler,
-  SyntheticEvent,
+  type ChangeEventHandler,
+  type SyntheticEvent,
   useCallback,
   useMemo,
   useState,
 } from "react";
 import {
-  CommitHandler,
+  type CommitHandler,
   isBetweenOperator,
+  isTemporalColumn,
   isValidRange,
 } from "@vuu-ui/vuu-utils";
-import { DataItemEditControlProps } from "@vuu-ui/vuu-data-react";
+import type { DataItemEditControlProps } from "@vuu-ui/vuu-data-editing";
 import {
   getColumnFilterOperators,
   getDefaultColumnFilterOperator,
   normalizeColumnFilterValue,
   type SelectableColumnFilterOp,
 } from "./column-filter-utils";
+import {
+  formatNumericText,
+  getNumericValueError,
+  getNumericValueHint,
+  parseNumericValue,
+} from "../filter-bar/filter-clause/value-editors/numeric-value-utils";
+
+/**
+ * Text typed into a numeric filter is parsed, so shorthand like 30bn or 1,500
+ * is committed as the number it represents. Text that is not a number is
+ * undefined, so nothing is committed.
+ */
+const toNumericCommitValue = (
+  text: string,
+  integerOnly: boolean,
+): string | undefined => {
+  if (text.trim() === "") {
+    return "";
+  }
+  const value = parseNumericValue(text, integerOnly);
+  return value === undefined ? undefined : `${value}`;
+};
+
+const toNumericCommitValues = (
+  value: ColumnFilterValue,
+  integerOnly: boolean,
+): ColumnFilterValue | undefined => {
+  if (Array.isArray(value)) {
+    const [low, high] = value.map((v) => toNumericCommitValue(v, integerOnly));
+    return low === undefined || high === undefined ? undefined : [low, high];
+  } else {
+    return toNumericCommitValue(`${value}`, integerOnly);
+  }
+};
 
 const injectInputProps = (
   InputProps: InputProps | undefined,
@@ -106,6 +141,19 @@ export const useColumnFilter = ({
   value: valueProp,
 }: ColumnFilterHookProps) => {
   const [isInvalid, setIsInvalid] = useState(false);
+  // numeric columns accept shorthand, e.g. 30bn
+  // int, long and double columns. Scaled decimal values are decimal strings,
+  // kept as entered.
+  const isNumeric =
+    !isTemporalColumn(column) &&
+    (column.serverDataType === "int" ||
+      column.serverDataType === "long" ||
+      column.serverDataType === "double");
+  const integerOnly =
+    column.serverDataType === "int" || column.serverDataType === "long";
+  // which input, if any, holds text being typed. Other inputs show a
+  // committed numeric value in shorthand.
+  const [editing, setEditing] = useState<"low" | "high" | undefined>();
   const operators = useMemo(
     () =>
       showOperatorPicker
@@ -146,16 +194,24 @@ export const useColumnFilter = ({
         ? value.some((v) => v !== "")
         : value !== undefined && value !== "";
       if (hadValue) {
-        const valid = !Array.isArray(newValue) || isValidRange(newValue);
+        const commitValue = isNumeric
+          ? toNumericCommitValues(newValue, integerOnly)
+          : newValue;
+        const valid =
+          commitValue !== undefined &&
+          (!Array.isArray(commitValue) || isValidRange(commitValue));
         setIsInvalid(!valid);
         if (valid) {
-          onCommit(column, newOperator, newValue, extendedFilterOptions);
+          setEditing(undefined);
+          onCommit(column, newOperator, commitValue, extendedFilterOptions);
         }
       }
     },
     [
       column,
       extendedFilterOptions,
+      integerOnly,
+      isNumeric,
       onCommit,
       onOperatorChange,
       operator,
@@ -166,7 +222,17 @@ export const useColumnFilter = ({
   );
 
   const handleCommit = useCallback<CommitHandler<HTMLElement>>(
-    (_e, newValue = "") => {
+    (_e, typedValue = "") => {
+      let newValue = typedValue;
+      if (isNumeric) {
+        const numericValue = toNumericCommitValue(`${typedValue}`, integerOnly);
+        if (numericValue === undefined) {
+          // the inline error explains, nothing is applied
+          return;
+        }
+        newValue = numericValue;
+        setEditing(undefined);
+      }
       if (Array.isArray(value)) {
         if (isBetweenOperator(operator)) {
           const newRange: [string, string] = [`${newValue}`, value[1]];
@@ -184,7 +250,7 @@ export const useColumnFilter = ({
           );
         } else {
           throw Error(
-            `[useColumnFilterNext] value has been initialised incorrectly for non-range filter`,
+            "[useColumnFilterNext] value has been initialised incorrectly for non-range filter",
           );
         }
       } else {
@@ -199,12 +265,23 @@ export const useColumnFilter = ({
       onCommit,
       column,
       extendedFilterOptions,
+      integerOnly,
+      isNumeric,
       showOperatorPicker,
     ],
   );
 
   const handleRangeCommit = useCallback<CommitHandler<HTMLElement>>(
-    (_e, newValue = "") => {
+    (_e, typedValue = "") => {
+      let newValue = typedValue;
+      if (isNumeric) {
+        const numericValue = toNumericCommitValue(`${typedValue}`, integerOnly);
+        if (numericValue === undefined) {
+          return;
+        }
+        newValue = numericValue;
+        setEditing(undefined);
+      }
       if (Array.isArray(value)) {
         const [firstValue] = value as [string, string];
         const newRange: [string, string] = [value[0], `${newValue}`];
@@ -232,16 +309,26 @@ export const useColumnFilter = ({
         );
       } else {
         throw Error(
-          `[useColumnFilterNext] value has been initialised incorrectly for range filter`,
+          "[useColumnFilterNext] value has been initialised incorrectly for range filter",
         );
       }
     },
-    [value, setValue, onCommit, column, operator, extendedFilterOptions],
+    [
+      value,
+      setValue,
+      onCommit,
+      column,
+      operator,
+      extendedFilterOptions,
+      integerOnly,
+      isNumeric,
+    ],
   );
 
   const onChange = useCallback<ChangeEventHandler<HTMLInputElement>>(
     (e) => {
       const { value = "" } = e.target;
+      setEditing("low");
       setValue((v) => {
         const current = showOperatorPicker
           ? normalizeColumnFilterValue(operator, v)
@@ -256,6 +343,7 @@ export const useColumnFilter = ({
   const onRangeInputChange = useCallback<ChangeEventHandler<HTMLInputElement>>(
     (e) => {
       const { value = "" } = e.target;
+      setEditing("high");
       setValue((v) => {
         const current = showOperatorPicker
           ? normalizeColumnFilterValue(operator, v)
@@ -268,35 +356,79 @@ export const useColumnFilter = ({
     [setValue, onColumnRangeFilterChange, column, operator, showOperatorPicker],
   );
 
+  const lowValue = Array.isArray(value) ? value[0] : value;
+  const highValue = Array.isArray(value) ? value[1] : undefined;
+  const lowText = lowValue === undefined ? "" : `${lowValue}`;
+  const highText = highValue ?? "";
+  const errorMessage = isNumeric
+    ? getNumericValueError(lowText, integerOnly)
+    : undefined;
+  const errorMessageRange = isNumeric
+    ? getNumericValueError(highText, integerOnly)
+    : undefined;
+
   const InputProps = useMemo(
     () =>
       injectInputProps(InputPropsProp, {
         onChange,
-        value: Array.isArray(value) ? value[0] : value,
+        ...(isNumeric
+          ? {
+              title: getNumericValueHint(lowText, integerOnly),
+              value: editing === "low" ? lowText : formatNumericText(lowText),
+            }
+          : { value: lowValue }),
       }),
-    [InputPropsProp, onChange, value],
+    [
+      InputPropsProp,
+      editing,
+      integerOnly,
+      isNumeric,
+      lowText,
+      lowValue,
+      onChange,
+    ],
   );
 
   const InputPropsRange = useMemo(
     () =>
       injectInputProps(
         InputPropsProp,
-        Array.isArray(value)
+        highValue !== undefined
           ? {
               onChange: onRangeInputChange,
-              value: value[1],
+              ...(isNumeric
+                ? {
+                    title: getNumericValueHint(highValue, integerOnly),
+                    value:
+                      editing === "high"
+                        ? highValue
+                        : formatNumericText(highValue),
+                  }
+                : { value: highValue }),
             }
           : undefined,
       ),
-    [InputPropsProp, onRangeInputChange, value],
+    [
+      InputPropsProp,
+      editing,
+      highValue,
+      integerOnly,
+      isNumeric,
+      onRangeInputChange,
+    ],
   );
 
   return {
     InputProps,
     InputPropsRange,
-    isInvalid: showOperatorPicker
-      ? Array.isArray(value) && !isValidRange(value)
-      : isInvalid,
+    errorMessage,
+    errorMessageRange,
+    isInvalid:
+      errorMessage !== undefined ||
+      errorMessageRange !== undefined ||
+      (showOperatorPicker
+        ? Array.isArray(value) && !isValidRange(value)
+        : isInvalid),
     onCommit: handleCommit,
     onCommitRange: handleRangeCommit,
     operator,

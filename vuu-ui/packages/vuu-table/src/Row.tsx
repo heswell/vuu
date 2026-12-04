@@ -9,6 +9,7 @@ import {
   isNotHidden,
   queryClosest,
 } from "@vuu-ui/vuu-utils";
+import { useEditRowReadOnly } from "@vuu-ui/vuu-data-editing";
 import cx from "clsx";
 import { type MouseEvent, memo, useCallback } from "react";
 import { TableCell, TableGroupCell } from "./table-cell";
@@ -19,6 +20,8 @@ const classBase = "vuuTableRow";
 
 export const Row = memo(
   ({
+    ariaRole: _ariaRole,
+    ariaRowIndex,
     className: classNameProp,
     columns,
     dataRow,
@@ -54,6 +57,9 @@ export const Row = memo(
       [dataRow, onClick],
     );
 
+    // e.g. a row deleted in the edit session
+    const readOnly = useEditRowReadOnly(dataRow);
+
     const className = cx(
       classBase,
       classNameProp,
@@ -61,6 +67,7 @@ export const Row = memo(
         [`${classBase}-even`]: zebraStripes && rowIndex % 2 === 0,
         [`${classBase}-highlighted`]: highlighted,
         [`${classBase}-noSelect`]: isSelectable === false,
+        [`${classBase}-readOnly`]: readOnly,
       },
     );
 
@@ -95,6 +102,7 @@ export const Row = memo(
     return (
       // biome-ignore lint/a11y/useKeyWithClickEvents: <explanation>
       <div
+        aria-rowindex={ariaRowIndex}
         {...htmlAttributes}
         aria-expanded={ariaExpanded}
         aria-selected={isSelected ? "true" : undefined}

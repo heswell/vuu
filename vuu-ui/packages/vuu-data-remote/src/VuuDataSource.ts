@@ -9,6 +9,7 @@ import type {
   DataSourceSubscribeCallback,
   DataSourceSubscribeProps,
   DataSourceVisualLinkCreatedMessage,
+  DataSourceFilter,
   DeleteRowMode,
   OptimizeStrategy,
   ServerAPI,
@@ -39,7 +40,9 @@ import {
   BaseDataSource,
   combineFilters,
   constrainRange,
+  createSessionTableParams,
   debounce,
+  getDataSourceFilterColumnNames,
   isConfigChanged,
   isRpcSuccess,
   isSelectSuccessWithRowCount,
@@ -61,20 +64,26 @@ type RangeRequest = (range: VuuRange) => void;
 const { info, infoEnabled } = logger("VuuDataSource");
 
 /**
- * Autosubscribe columns are always included in a subscription.
- * The same columns may or may not be included in subscription
- * requested by client and client may change column list over
- * lifetime of dataSource. Always make sure we include the
- * autosubscription columns, but never repeat them
+ * Autosubscribe columns, and the columns referenced by the filter and base
+ * filter, are always included in a subscription. The same columns may or may
+ * not be included in the columns requested by client and client may change
+ * column list over lifetime of dataSource. Always make sure we include these
+ * columns, after the requested columns, but never repeat them.
  */
-const combineColumnsWithAutosubscribeColumns = (
-  columns: string[],
+const getSubscribedColumns = (
+  requestedColumns: string[],
   autosubscribeColumns: string[] = [],
+  filterSpec?: DataSourceFilter,
+  baseFilterSpec?: DataSourceFilter,
 ) => {
-  if (autosubscribeColumns.length === 0) {
-    return columns;
+  const additionalColumns = autosubscribeColumns.concat(
+    getDataSourceFilterColumnNames(baseFilterSpec),
+    getDataSourceFilterColumnNames(filterSpec),
+  );
+  if (additionalColumns.length === 0) {
+    return requestedColumns;
   } else {
-    return Array.from(new Set([...columns, ...autosubscribeColumns]));
+    return Array.from(new Set([...requestedColumns, ...additionalColumns]));
   }
 };
 
@@ -87,12 +96,24 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
   rangeRequest: RangeRequest;
 
   #autosubscribeColumns: string[] = [];
+  /**
+   * The columns requested by the client. The subscribed columns, returned by
+   * the columns getter, also include autosubscribe and filter columns.
+   */
+  #requestedColumns: string[] = [];
   #pendingVisualLink?: LinkDescriptorWithLabel;
   #links: LinkDescriptorWithLabel[] | undefined;
   #maxRangeEnd = Number.MAX_SAFE_INTEGER;
   #maxRangeWidth = Number.MAX_SAFE_INTEGER;
   #menu: VuuMenu | undefined;
   #optimize: OptimizeStrategy = "throttle";
+  /**
+   * A suspend requested while subscribing, applied once subscribed unless
+   * resume is called first.
+   */
+  #pendingSuspend:
+    | { escalateDelay?: number; escalateToDisable?: boolean }
+    | undefined;
   #selectedRowsCount = 0;
   #session: SessionDataSourceOverrides | undefined;
   #sessionTableMessageColumn: string | undefined = undefined;
@@ -112,12 +133,15 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
   }: DataSourceConstructorProps) {
     super({
       ...props,
-      columns: autosubscribeColumns
-        ? combineColumnsWithAutosubscribeColumns(
-            columns ?? [],
-            autosubscribeColumns,
-          )
-        : columns,
+      columns:
+        columns || autosubscribeColumns || props.filterSpec
+          ? getSubscribedColumns(
+              columns ?? [],
+              autosubscribeColumns,
+              props.filterSpec,
+              props.baseFilterSpec,
+            )
+          : columns,
     });
 
     const { bufferSize = 100, table, visualLink } = props;
@@ -137,6 +161,7 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     if (autosubscribeColumns) {
       this.#autosubscribeColumns = autosubscribeColumns;
     }
+    this.#requestedColumns = columns ?? [];
   }
 
   async subscribe(
@@ -144,16 +169,19 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     callback: DataSourceSubscribeCallback,
   ) {
     // super.subscribe(subscribeProps, this.handleMessageFromServer);
+    if (subscribeProps.columns) {
+      this.#requestedColumns = subscribeProps.columns;
+    }
     super.subscribe(
-      subscribeProps.columns && this.#autosubscribeColumns.length
-        ? {
-            ...subscribeProps,
-            columns: combineColumnsWithAutosubscribeColumns(
-              subscribeProps.columns,
-              this.#autosubscribeColumns,
-            ),
-          }
-        : subscribeProps,
+      {
+        ...subscribeProps,
+        columns: getSubscribedColumns(
+          this.#requestedColumns,
+          this.#autosubscribeColumns,
+          subscribeProps.filterSpec ?? this.filter,
+          subscribeProps.baseFilterSpec ?? this.baseFilter,
+        ),
+      },
       callback,
     );
     // biome-ignore lint/suspicious/noAssignInExpressions: <ignore>
@@ -215,6 +243,11 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
         this.#pendingVisualLink = undefined;
       }
       this.emit("subscribed", message);
+      if (this.#pendingSuspend) {
+        const { escalateDelay, escalateToDisable } = this.#pendingSuspend;
+        this.#pendingSuspend = undefined;
+        this.suspend(escalateToDisable, escalateDelay);
+      }
     } else if (message.type === "disabled") {
       this.#status = "disabled";
     } else if (message.type === "enabled") {
@@ -256,6 +289,12 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
           );
         }
         this._clientCallback?.(message);
+        if (
+          message.type === "subscribe-failed" &&
+          this.#sourceTableDataSource
+        ) {
+          this.unsubscribe(false);
+        }
       }
 
       if (this.optimize === "debounce") {
@@ -276,17 +315,21 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     }
   };
 
-  unsubscribe() {
+  unsubscribe(notifyServer = true) {
+    this.#pendingSuspend = undefined;
     if (this.#status !== "unsubscribed") {
       info?.(`unsubscribe #${this.viewport}`);
-      if (this.viewport) {
-        this.server?.unsubscribe(this.viewport);
-        this.emit("unsubscribed", this.viewport);
+      const viewport = this.viewport;
+      this.#status = "unsubscribed";
+      if (viewport) {
+        if (notifyServer) {
+          this.server?.unsubscribe(viewport);
+        }
+        this.emit("unsubscribed", viewport);
       }
-      this.server?.destroy(this.viewport);
+      this.server?.destroy(viewport);
       this.server = null;
       this.removeAllListeners();
-      this.#status = "unsubscribed";
       this.viewport = "";
       this.range = Range(0, 0);
     }
@@ -296,7 +339,10 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     escalateToDisable = this._defaultSuspenseProps.escalateToDisable,
     escalateDelay = this._defaultSuspenseProps.escalateDelay,
   ) {
-    if (this.#status !== "unsubscribed") {
+    if (this.#status === "subscribing") {
+      info?.(`suspend #${this.viewport} deferred until subscribed`);
+      this.#pendingSuspend = { escalateDelay, escalateToDisable };
+    } else if (this.#status !== "unsubscribed") {
       info?.(`suspend #${this.viewport}, current status ${this.#status}`);
       if (this.viewport) {
         this.#status = "suspended";
@@ -335,7 +381,9 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     if (callback) {
       this._clientCallback = callback;
     }
-    if (this.viewport) {
+    if (this.#status === "subscribing") {
+      this.#pendingSuspend = undefined;
+    } else if (this.viewport) {
       if (isDisabled) {
         this.enable();
       } else if (isSuspended) {
@@ -446,11 +494,15 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     return super.columns;
   }
 
+  /**
+   * The subscribed columns: the columns requested by the client, plus any
+   * autosubscribe columns and columns referenced by the filter which the
+   * client has not requested. A Table renders the columns in its own config,
+   * so these additional columns are never displayed.
+   */
   set columns(columns: string[]) {
-    super.columns = combineColumnsWithAutosubscribeColumns(
-      columns,
-      this.#autosubscribeColumns,
-    );
+    // the config setter separates the requested columns
+    super.columns = columns;
   }
 
   get tableSchema() {
@@ -508,6 +560,10 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     return this.#selectedRowsCount;
   }
 
+  get session() {
+    return this.#session;
+  }
+
   private rawRangeRequest: RangeRequest = (range) => {
     if (this.viewport && this.server) {
       this.server.send({
@@ -543,14 +599,19 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
   }
 
   set config(config: WithBaseFilter<WithFullConfig>) {
-    const nextConfig = this.#autosubscribeColumns.length
-      ? {
-          ...config,
-          columns: combineColumnsWithAutosubscribeColumns(
-            config.columns,
-            this.#autosubscribeColumns,
-          ),
-        }
+    // Columns unchanged from the subscribed columns, e.g when only the
+    // filter is changing, leave the requested columns as they are.
+    if (itemsOrOrderChanged(this.columns, config.columns)) {
+      this.#requestedColumns = config.columns;
+    }
+    const columns = getSubscribedColumns(
+      this.#requestedColumns,
+      this.#autosubscribeColumns,
+      config.filterSpec,
+      config.baseFilterSpec,
+    );
+    const nextConfig = itemsOrOrderChanged(columns, config.columns)
+      ? { ...config, columns }
       : config;
     const { noChanges } = isConfigChanged(this.config, nextConfig);
     if (!noChanges) {
@@ -680,16 +741,20 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     sessionType: SessionType = "edit",
     overrides?: SessionDataSourceOverrides,
   ): Promise<VuuDataSource | undefined> {
+    // A call-time override always wins; otherwise fall back to the session
+    // config this datasource was constructed with.
+    const effectiveOverrides = overrides ?? this.#session;
     const rpcResponse = await this?.rpcRequest?.({
       type: "RPC_REQUEST",
       rpcName: "createSessionTable",
-      params: { copyOption, sessionType },
+      params: createSessionTableParams(
+        copyOption,
+        sessionType,
+        effectiveOverrides,
+      ),
     });
     if (isRpcSuccess(rpcResponse)) {
       const { table: sessionTable } = rpcResponse.data as { table: VuuTable };
-      // A call-time override always wins; otherwise fall back to the session
-      // config this datasource was constructed with.
-      const effectiveOverrides = overrides ?? this.#session;
       assertExpectedSessionTable(sessionTable, effectiveOverrides?.table);
       const sessionDataSource = new VuuDataSource({
         ...sessionDataSourceConfig(this.config, effectiveOverrides?.columns),
@@ -710,7 +775,7 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
       type: "RPC_REQUEST",
       rpcName: "beginEditSession",
       params: {
-        editSessionMode: 'all-rows',
+        editSessionMode: "all-rows",
       },
     });
 
@@ -784,7 +849,17 @@ export class VuuDataSource extends BaseDataSource implements DataSourceBase {
     }
   }
 
+  /**
+   * The server only knows the viewport once it has acknowledged the
+   * subscription, so a request made before then, e.g. before the Table has
+   * subscribed, waits until the DataSource is subscribed.
+   */
   async rpcRequest(rpcRequest: Omit<VuuRpcServiceRequest, "context">) {
+    if (this.#status === "initialising" || this.#status === "subscribing") {
+      await new Promise<void>((resolve) =>
+        this.once("subscribed", () => resolve()),
+      );
+    }
     if (this.viewport && this.server) {
       return this.server?.rpcCall<RpcResultSuccess | RpcResultError>({
         ...rpcRequest,

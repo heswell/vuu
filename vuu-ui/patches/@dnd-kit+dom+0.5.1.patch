@@ -1,0 +1,13 @@
+diff --git a/node_modules/@dnd-kit/dom/utilities.js b/node_modules/@dnd-kit/dom/utilities.js
+index 88411f0..08028b0 100644
+--- a/node_modules/@dnd-kit/dom/utilities.js
++++ b/node_modules/@dnd-kit/dom/utilities.js
+@@ -866,7 +866,7 @@ function computeStyles(element) {
+ 
+ // src/utilities/scroll/isFixed.ts
+ function isFixed(node, computedStyle = getComputedStyles(node, true)) {
+-  return computedStyle.position === "fixed" || computedStyle.position === "sticky";
++  return computedStyle.position === "fixed" /*|| computedStyle.position === "sticky"*/;
+ }
+ 
+ // src/utilities/scroll/isScrollable.ts

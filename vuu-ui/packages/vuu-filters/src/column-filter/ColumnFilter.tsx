@@ -4,12 +4,12 @@ import {
   useForkRef,
 } from "@salt-ds/core";
 import {
-  DataItemEditControlProps,
-  getDataItemEditControl,
-} from "@vuu-ui/vuu-data-react";
+  type FilterControlProps,
+  getFilterControl,
+} from "../filter-control/get-filter-control";
 import cx from "clsx";
-import { ForwardedRef, forwardRef, useMemo, useRef } from "react";
-import { ColumnFilterHookProps, useColumnFilter } from "./useColumnFilter";
+import { type ForwardedRef, forwardRef, useMemo, useRef } from "react";
+import { type ColumnFilterHookProps, useColumnFilter } from "./useColumnFilter";
 import { useComponentCssInjection } from "@salt-ds/styles";
 import { useWindow } from "@salt-ds/window";
 
@@ -19,7 +19,7 @@ import {
   isBetweenOperator,
   withDateTimePattern,
 } from "@vuu-ui/vuu-utils";
-import { OperatorPicker } from "../filter-clause/operator-picker/OperatorPicker";
+import { OperatorPicker } from "../operator-picker/OperatorPicker";
 
 const classBase = "vuuColumnFilter";
 
@@ -27,8 +27,13 @@ export interface ColumnFilterProps
   extends ColumnFilterHookProps,
     Omit<SegmentedButtonGroupProps, "defaultValue">,
     Pick<
-      DataItemEditControlProps,
-      "TypeaheadProps" | "labels" | "table" | "values" | "variant"
+      FilterControlProps,
+      | "TypeaheadProps"
+      | "appearance"
+      | "labels"
+      | "table"
+      | "values"
+      | "variant"
     > {
   /**
    * Temporal columns only. The date/time pattern used by the filter control,
@@ -48,6 +53,7 @@ export const ColumnFilter = forwardRef(function ColumnFilter(
   {
     InputProps: InputPropsProp,
     TypeaheadProps,
+    appearance,
     className,
     column,
     defaultValue,
@@ -92,6 +98,8 @@ export const ColumnFilter = forwardRef(function ColumnFilter(
   const {
     InputProps,
     InputPropsRange,
+    errorMessage,
+    errorMessageRange,
     isInvalid,
     onCommit,
     onCommitRange,
@@ -157,11 +165,13 @@ export const ColumnFilter = forwardRef(function ColumnFilter(
           variant="dropdown"
         />
       ) : null}
-      {getDataItemEditControl({
+      {getFilterControl({
         InputProps,
         TypeaheadProps,
+        appearance,
         commitWhenCleared: true,
         dataDescriptor: controlDescriptor,
+        errorMessage,
         labels,
         onCommit,
         table,
@@ -169,10 +179,12 @@ export const ColumnFilter = forwardRef(function ColumnFilter(
         variant,
       })}
       {isBetweenOperator(operator)
-        ? getDataItemEditControl({
+        ? getFilterControl({
             InputProps: InputPropsRange,
+            appearance,
             className: `${classBase}-rangeHigh`,
             commitWhenCleared: true,
+            errorMessage: errorMessageRange,
             variant,
             dataDescriptor: controlDescriptor,
             onCommit: onCommitRange,

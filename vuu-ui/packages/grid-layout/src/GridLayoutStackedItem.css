@@ -1,21 +1,61 @@
 .vuuGridLayoutStackedItem {
   /* height: var(--vuu-layout-tabs-height); */
-    .saltTabsNext {
+    .saltTabs {
 
         .saltTabBar {
             justify-content: flex-start;
         }
 
-        .saltTabListNext {
+        .saltTabList {
             width: auto;
         }
 
         margin-top: 3px;
-        .saltTabNext {
+        .saltTab {
         margin-left: 2px;
             &:first-child {
                 margin-left: 0;
             }
         }
     }
+}
+
+/* Header contribution slots in the tab bar and in each tab. */
+.vuuGridLayoutStackedItem {
+  .vuuGridLayoutStackedItem-start {
+    padding-inline-start: var(--salt-spacing-100);
+  }
+
+  /*
+    Auto margins, not flex-grow, place these: the TabList measures the space
+    its siblings take to decide which tabs overflow, so a slot must not grow.
+  */
+  .vuuGridLayoutStackedItem-center {
+    flex: 0 1 auto;
+    margin-inline: auto;
+  }
+
+  .vuuGridLayoutStackedItem-end {
+    flex: 0 1 auto;
+    margin-inline-start: auto;
+    padding-inline-end: var(--salt-spacing-100);
+  }
+
+  .vuuGridLayoutStackedItem-tabStart {
+    padding-inline-start: var(--salt-spacing-75);
+  }
+
+  .vuuGridLayoutStackedItem-tabEnd {
+    padding-inline-end: var(--salt-spacing-75);
+  }
+}
+
+/*
+  The empty end slot isn't displayed, so its auto margin can't push the
+  Maximize button to the end of the tab bar.
+*/
+.vuuGridLayoutStackedItem
+  .vuuGridLayoutStackedItem-end:empty
+  + .vuuGridLayoutStackedItem-maximize {
+  margin-inline-start: auto;
 }

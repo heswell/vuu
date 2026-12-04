@@ -8,13 +8,18 @@ export interface ColumnPickerActionProps
     ColumnPickerHookProps {}
 
 export const ColumnPickerAction = ({
+  "aria-label": ariaLabel = "Show column picker",
   appearance = "transparent",
   columnModel,
+  columnSetModel,
   icon = "settings",
   sentiment = "neutral",
   ...IconButtonProps
 }: ColumnPickerActionProps) => {
-  const { showColumnPicker } = useTableColumnPicker({ columnModel });
+  const { showColumnPicker } = useTableColumnPicker({
+    columnModel,
+    columnSetModel,
+  });
 
   const handleClick = useCallback(() => {
     showColumnPicker();
@@ -23,6 +28,7 @@ export const ColumnPickerAction = ({
   return (
     <IconButton
       {...IconButtonProps}
+      aria-label={ariaLabel}
       appearance={appearance}
       data-action="table-settings"
       icon={icon}

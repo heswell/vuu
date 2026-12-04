@@ -1,4 +1,4 @@
-import { MenuCloseHandler, PopupMenuProps } from "@vuu-ui/vuu-popups";
+import cx from "clsx";
 import { dispatchMouseEvent } from "@vuu-ui/vuu-utils";
 import {
   FocusEventHandler,
@@ -6,6 +6,7 @@ import {
   useCallback,
   useRef,
 } from "react";
+import { PopupMenuProps } from "../popup-menu";
 import { SplitButtonProps } from "./SplitButton";
 
 export interface SplitButtonHookProps
@@ -33,30 +34,39 @@ SplitButtonHookProps) => {
   const buttonRef = useRef<HTMLButtonElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  const onMenuClose = useCallback<MenuCloseHandler>((reason) => {
-    if (reason?.type !== "tab-away") {
-      const buttonMain = rootRef.current?.querySelector(
-        ".vuuSplitButton-main",
-      ) as HTMLElement;
-      buttonMain?.focus();
-    }
+  const onMenuClose = useCallback(() => {
+    const buttonMain = rootRef.current?.querySelector(
+      ".vuuSplitButton-main",
+    ) as HTMLElement;
+    buttonMain?.focus();
   }, []);
 
   const menuProps: PopupMenuProps = {
     ...PopupMenuProps,
     anchorElement: rootRef,
-    menuClassName: `${classBase}-menu`,
+    menuClassName: cx(`${classBase}-menu`, PopupMenuProps?.menuClassName),
     onMenuClose,
-    popupPlacement: "below-full-width",
   };
 
   const handleRootFocus = useCallback<FocusEventHandler>((evt) => {
     const { current: splitButton } = rootRef;
-    if (!splitButton?.classList.contains("vuuFocusVisible")) {
-      splitButton?.classList.add("vuuFocusVisible");
-      if (!focusTargetIsEditableLabel(evt.target)) {
+    if (splitButton && !splitButton.classList.contains("vuuFocusVisible")) {
+      splitButton.classList.add("vuuFocusVisible");
+      if (
+        evt.target !== buttonRef.current &&
+        !focusTargetIsEditableLabel(evt.target)
+      ) {
+        // focus may have moved on, e.g. into an editable label, before
+        // the next frame
         requestAnimationFrame(() => {
-          buttonRef.current?.focus();
+          const { activeElement } = splitButton.ownerDocument;
+          if (
+            activeElement !== null &&
+            splitButton.contains(activeElement) &&
+            !focusTargetIsEditableLabel(activeElement)
+          ) {
+            buttonRef.current?.focus();
+          }
         });
       }
     }
@@ -81,7 +91,7 @@ SplitButtonHookProps) => {
           `.${classBase}-trigger`,
         ) as HTMLElement;
         if (popupTrigger) {
-          dispatchMouseEvent(popupTrigger, "click");
+          dispatchMouseEvent(popupTrigger, "mousedown");
         }
       }
     },

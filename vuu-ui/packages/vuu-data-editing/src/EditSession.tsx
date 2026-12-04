@@ -12,13 +12,24 @@ import type {
   VuuRowDataItemType,
 } from "@vuu-ui/vuu-protocol-types";
 import { EventEmitter, isRpcError, StaleUpdateError } from "@vuu-ui/vuu-utils";
-import type { TableEditSession } from "./TableEditSession";
+import type {
+  CellChange,
+  CommitChangeOptions,
+  TableEditSession,
+} from "./TableEditSession";
 
 export type EditState = "clean" | "dirty" | "invalid" | "stale";
 export type EditActionType = "deleteRow" | "addRow" | "editCell";
 export type EditSessionValue = VuuRowDataItemType | object;
+const isEditObject = (value: EditSessionValue): value is object =>
+  typeof value === "object" && value !== null;
 export type EditCommitOptions = {
   dataSourceValue?: VuuRowDataItemType;
+  /**
+   * Record the commit as a change, that undoLastChange can revert.
+   * @default true
+   */
+  recordChange?: boolean;
   syncToDataSource?: boolean;
 };
 /** Column name to default value mapping applied to every addRow call when a column is absent from the row data. */
@@ -62,6 +73,12 @@ export type NewRowState = {
   errors: Readonly<Record<string, string>>;
   submitting: boolean;
   values: Readonly<Record<string, VuuRowDataItemType>>;
+  /**
+   * Set when the server rejected the row. The message is reported against
+   * this column (the final column, where an inline add row shows it) and is
+   * cleared by the next change to the draft.
+   */
+  rowErrorColumn?: string;
 };
 
 export type EditLifecycle =
@@ -94,9 +111,13 @@ type RowEditDetails = {
 
 type EditSessionEvents = {
   cellEditChanged: (key: string, columnName: string) => void;
+  /** A row has been added, deleted, or had that change undone. */
+  rowActionChanged: (key: string) => void;
   editState: (editState: EditState) => void;
   lifecycle: (lifecycle: EditLifecycle) => void;
   newRow: (newRowState: NewRowState) => void;
+  /** A change has been recorded or undone. */
+  historyChanged: (canUndo: boolean) => void;
 };
 
 export class EditSession
@@ -109,6 +130,7 @@ export class EditSession
    */
   #rowEdits = new Map<string, RowEditDetails>();
   #addedRowKeys = new Set<string>();
+  #deletedRowKeys = new Set<string>();
   #editCount = 0;
   #deleteCount = 0;
   #addCount = 0;
@@ -116,6 +138,8 @@ export class EditSession
   #isStale = false;
   #commitRevision = 0;
   #cellCommitRevisions = new Map<string, Map<string, number>>();
+  /** Committed changes, latest last. Each is the cell edits made together. */
+  #changes: CellChange[][] = [];
   #deleteMode: DeleteRowMode;
   #editSessionApi: EditSessionApi;
   #rowDefaults: RowDefaultDataItemValues;
@@ -148,6 +172,11 @@ export class EditSession
 
   get editCount() {
     return this.#editCount;
+  }
+
+  /** The column values every added row is given, unless the row sets them. */
+  get rowDefaults(): Readonly<RowDefaultDataItemValues> {
+    return this.#rowDefaults;
   }
 
   get invalidCount() {
@@ -251,6 +280,11 @@ export class EditSession
   }
 
   isNewRowComplete() {
+    const { errors, rowErrorColumn } = this.#newRowState;
+    // a server rejection of the previous submit does not block a retry
+    if (Object.keys(errors).some((column) => column !== rowErrorColumn)) {
+      return false;
+    }
     const requiredColumns =
       this.#newRowState.requiredColumns ?? this.#newRowState.columns;
     return requiredColumns.every((column) => {
@@ -296,13 +330,67 @@ export class EditSession
     });
   }
 
-  setNewRowValue(column: string, value: VuuRowDataItemType) {
+  setNewRowValue(column: string, value: VuuRowDataItemType | undefined) {
+    const { rowErrorColumn, ...newRowState } = this.#newRowState;
+    const errors = { ...newRowState.errors };
+    delete errors[column];
+    if (rowErrorColumn !== undefined) {
+      // the server rejection applied to the previous draft
+      delete errors[rowErrorColumn];
+    }
+    const values = { ...newRowState.values };
+    if (
+      value === undefined ||
+      (typeof value === "string" && value.trim() === "")
+    ) {
+      delete values[column];
+    } else {
+      values[column] = value;
+    }
+    this.#setNewRowState({
+      ...newRowState,
+      errors,
+      values,
+    });
+  }
+
+  setNewRowError(column: string, errorMessage = "Invalid value") {
+    const { rowErrorColumn, ...newRowState } = this.#newRowState;
+    const errors = { ...newRowState.errors };
+    if (rowErrorColumn !== undefined) {
+      // the server rejection applied to the previous draft
+      delete errors[rowErrorColumn];
+    }
+    const values = { ...newRowState.values };
+    delete values[column];
+    this.#setNewRowState({
+      ...newRowState,
+      errors: { ...errors, [column]: errorMessage },
+      values,
+    });
+  }
+
+  clearNewRowError(column: string) {
+    if (!(column in this.#newRowState.errors)) {
+      return;
+    }
     const errors = { ...this.#newRowState.errors };
     delete errors[column];
     this.#setNewRowState({
       ...this.#newRowState,
       errors,
-      values: { ...this.#newRowState.values, [column]: value },
+    });
+  }
+
+  /** Discards the new-row draft, leaving the rest of the session untouched. */
+  clearNewRow() {
+    this.#setNewRowState({
+      columns: this.#newRowState.columns,
+      draftRevision: this.#newRowState.draftRevision + 1,
+      errors: {},
+      requiredColumns: this.#newRowState.requiredColumns,
+      submitting: false,
+      values: {},
     });
   }
 
@@ -320,7 +408,14 @@ export class EditSession
         })
         .map((column) => [column, "Value required"]),
     );
-    const errors = { ...this.#newRowState.errors, ...missingErrors };
+    const { rowErrorColumn, ...newRowState } = this.#newRowState;
+    // a previous server rejection must not block a retry
+    const { [rowErrorColumn ?? ""]: _serverError, ...fieldErrors } =
+      newRowState.errors;
+    const errors =
+      rowErrorColumn === undefined
+        ? { ...newRowState.errors, ...missingErrors }
+        : { ...fieldErrors, ...missingErrors };
 
     if (Object.keys(errors).length > 0) {
       this.#setNewRowState({ ...this.#newRowState, errors });
@@ -331,7 +426,7 @@ export class EditSession
       return { data: undefined, type: "SUCCESS_RESULT" };
     }
 
-    this.#setNewRowState({ ...this.#newRowState, submitting: true });
+    this.#setNewRowState({ ...newRowState, errors, submitting: true });
     try {
       const response = await this.addRow({ ...this.#newRowState.values });
       if (isRpcError(response)) {
@@ -341,6 +436,7 @@ export class EditSession
           errors: finalColumn
             ? { [finalColumn]: response.errorMessage }
             : this.#newRowState.errors,
+          rowErrorColumn: finalColumn,
           submitting: false,
         });
         return response;
@@ -364,6 +460,7 @@ export class EditSession
         errors: finalColumn
           ? { [finalColumn]: errorMessage }
           : this.#newRowState.errors,
+        rowErrorColumn: finalColumn,
         submitting: false,
       });
       return { errorMessage, type: "ERROR_RESULT" };
@@ -410,6 +507,8 @@ export class EditSession
           this.#addedRowKeys.delete(key);
           this.#discardRowEdits(key, deleteRevision);
           addedRowsDeleted++;
+        } else {
+          this.#deletedRowKeys.add(key);
         }
       }
       const sourceRowsDeleted = deletedKeys.length - addedRowsDeleted;
@@ -420,6 +519,9 @@ export class EditSession
         this.#addCount = Math.max(0, this.#addCount - addedRowsDeleted);
       }
       this.#emitEditStateChange(oldState);
+      for (const key of deletedKeys) {
+        this.emit("rowActionChanged", key);
+      }
     } else if (selectedRowsCount > 0) {
       this.#setDeleteCount(this.#deleteCount + selectedRowsCount);
     }
@@ -446,16 +548,70 @@ export class EditSession
     }
     if (!isRpcError(response)) {
       const key = (response.data as AddRowResultData | undefined)?.key;
+      this.#setAddCount(this.#addCount + 1);
       if (key !== undefined && key !== null) {
         this.#addedRowKeys.add(String(key));
+        this.emit("rowActionChanged", String(key));
       }
-      this.#setAddCount(this.#addCount + 1);
     }
     return response;
   }
 
   hasRowChanges(key: string): boolean {
     return this.#rowEdits.has(key);
+  }
+
+  /**
+   * The change made to a row in this edit session, as known by the client,
+   * or undefined if the row is unchanged.
+   */
+  getRowAction(key: string): EditActionType | undefined {
+    if (this.#addedRowKeys.has(key)) {
+      return "addRow";
+    } else if (this.#deletedRowKeys.has(key)) {
+      return "deleteRow";
+    }
+    const cellEdits = this.#rowEdits.get(key)?.cellEdits;
+    if (
+      cellEdits &&
+      [...cellEdits.keys()].some((columnName) =>
+        this.isCellEdited(key, columnName),
+      )
+    ) {
+      return "editCell";
+    }
+    return undefined;
+  }
+
+  /**
+   * The keys of the rows added, deleted or edited in this edit session, as
+   * known by the client.
+   */
+  get changedRowKeys(): string[] {
+    const keys = new Set([...this.#addedRowKeys, ...this.#deletedRowKeys]);
+    for (const key of this.#rowEdits.keys()) {
+      if (this.getRowAction(key) !== undefined) {
+        keys.add(key);
+      }
+    }
+    return [...keys];
+  }
+
+  /**
+   * The edited values for a row, keyed by column name. Includes invalid
+   * edits. Returns an empty object when the row has no edits.
+   */
+  getEditedValues(key: string): Record<string, EditSessionValue> {
+    const cellEdits = this.#rowEdits.get(key)?.cellEdits;
+    if (!cellEdits) {
+      return {};
+    }
+    return Object.fromEntries(
+      Array.from(cellEdits, ([column, { editedValue }]) => [
+        column,
+        editedValue,
+      ]),
+    );
   }
 
   isCellEdited(key: string, columnName: string): boolean {
@@ -532,8 +688,14 @@ export class EditSession
     const oldState = this.editState;
 
     this.#discardRowEdits(key, undoRevision, columnsAtRequest);
+    this.#setChanges(
+      this.#changes
+        .map((change) => change.filter((cell) => cell.key !== key))
+        .filter((change) => change.length > 0),
+    );
 
-    if (action === "deleteRow") {
+    if (action === "deleteRow" || this.#deletedRowKeys.has(key)) {
+      this.#deletedRowKeys.delete(key);
       this.#deleteCount = Math.max(0, this.#deleteCount - 1);
     }
 
@@ -552,6 +714,7 @@ export class EditSession
     }
 
     this.#emitEditStateChange(oldState);
+    this.emit("rowActionChanged", key);
 
     return response;
   }
@@ -563,9 +726,12 @@ export class EditSession
         .filter((columnName) => this.isCellEdited(key, columnName))
         .map((columnName) => [key, columnName] as const),
     );
+    const changedRows = [...this.#addedRowKeys, ...this.#deletedRowKeys];
     this.#rowEdits.clear();
     this.#addedRowKeys.clear();
+    this.#deletedRowKeys.clear();
     this.#cellCommitRevisions.clear();
+    this.#setChanges([]);
     this.#editCount = 0;
     this.#deleteCount = 0;
     this.#addCount = 0;
@@ -581,6 +747,9 @@ export class EditSession
     for (const [key, columnName] of editedCells) {
       this.emit("cellEditChanged", key, columnName);
     }
+    for (const key of changedRows) {
+      this.emit("rowActionChanged", key);
+    }
     this.#emitEditStateChange(oldState);
   }
 
@@ -588,6 +757,12 @@ export class EditSession
     this.#lifecycle = lifecycle;
     this.emit("lifecycle", lifecycle);
   }
+
+  #handleSessionUnsubscribed = () => {
+    if (this.canCancel) {
+      void this.end(false);
+    }
+  };
 
   #enqueue<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.#transitionQueue.then(operation);
@@ -643,6 +818,7 @@ export class EditSession
         }
 
         this.#sessionDataSource = sessionDataSource;
+        sessionDataSource.on?.("unsubscribed", this.#handleSessionUnsubscribed);
         this.#setStale(false);
         this.#setLifecycle({ status: "active", sessionDataSource });
 
@@ -698,6 +874,11 @@ export class EditSession
     return this.#sessionDataSource ?? this.#sourceTableDataSource;
   }
 
+  /** The dataSource of the table being edited. */
+  get sourceDataSource() {
+    return this.#sourceTableDataSource;
+  }
+
   get sessionDataSource() {
     return this.#sessionDataSource;
   }
@@ -723,8 +904,18 @@ export class EditSession
 
       try {
         if (sessionDataSource.status !== "unsubscribed" || saveChanges) {
-          await this.dataSource?.endEditSession?.(saveChanges, force);
+          const response = await this.dataSource?.endEditSession?.(
+            saveChanges,
+            force,
+          );
+          if (isRpcError(response)) {
+            throw new Error(response.errorMessage);
+          }
         }
+        sessionDataSource.removeListener?.(
+          "unsubscribed",
+          this.#handleSessionUnsubscribed,
+        );
         this.#clearEdits();
         this.#sessionDataSource = undefined;
         this.#setLifecycle({ status: "idle" });
@@ -846,6 +1037,78 @@ export class EditSession
     return this.#cellCommitRevisions.get(key)?.get(columnName) === revision;
   }
 
+  /** True when there is a change undoLastChange can revert. */
+  get canUndo() {
+    return this.#changes.length > 0;
+  }
+
+  #setChanges(changes: CellChange[][]) {
+    const couldUndo = this.canUndo;
+    this.#changes = changes;
+    if (couldUndo || this.canUndo) {
+      this.emit("historyChanged", this.canUndo);
+    }
+  }
+
+  /**
+   * Commits the edits of several cells as one change, undone together by
+   * undoLastChange. Edits are made in order; one that fails is reported, the
+   * others are still made. Resolves to the first error, if any.
+   */
+  async commitChange(
+    edits: readonly CellChange[],
+    { extendLastChange = false }: CommitChangeOptions = {},
+  ): Promise<RpcResult> {
+    const committed: CellChange[] = [];
+    let error: RpcResult | undefined;
+    for (const edit of edits) {
+      const response = await this.commit(
+        edit.key,
+        edit.column,
+        edit.previous,
+        edit.value,
+        true,
+        { recordChange: false },
+      );
+      if (isRpcError(response)) {
+        error ??= response;
+      } else {
+        committed.push(edit);
+      }
+    }
+    if (committed.length > 0) {
+      const lastChange = this.#changes.at(-1);
+      this.#setChanges(
+        extendLastChange && lastChange
+          ? this.#changes.slice(0, -1).concat([lastChange.concat(committed)])
+          : this.#changes.concat([committed]),
+      );
+    }
+    return error ?? { data: undefined, type: "SUCCESS_RESULT" };
+  }
+
+  /**
+   * Reverts the latest change: each of its cells is set back to the value it
+   * had before, latest edit first.
+   */
+  async undoLastChange(): Promise<RpcResult> {
+    const change = this.#changes.at(-1);
+    if (change === undefined || !this.inEditMode) {
+      return { data: undefined, type: "SUCCESS_RESULT" };
+    }
+    this.#setChanges(this.#changes.slice(0, -1));
+    let error: RpcResult | undefined;
+    for (const { key, column, previous, value } of [...change].reverse()) {
+      const response = await this.commit(key, column, value, previous, true, {
+        recordChange: false,
+      });
+      if (isRpcError(response)) {
+        error ??= response;
+      }
+    }
+    return error ?? { data: undefined, type: "SUCCESS_RESULT" };
+  }
+
   async cancel(
     key: string,
     columnName: string,
@@ -874,7 +1137,11 @@ export class EditSession
     originalValue: EditSessionValue,
     typedValue: EditSessionValue,
     isValid: boolean,
-    { dataSourceValue, syncToDataSource = true }: EditCommitOptions = {},
+    {
+      dataSourceValue,
+      recordChange = true,
+      syncToDataSource = true,
+    }: EditCommitOptions = {},
   ): Promise<RpcResult> {
     if (
       this.#lifecycle.status !== "active" &&
@@ -933,8 +1200,24 @@ export class EditSession
             typedValue,
             false,
           );
-        } else if (currentCellEdits.size === 0) {
-          this.#rowEdits.delete(key);
+        } else {
+          if (currentCellEdits.size === 0) {
+            this.#rowEdits.delete(key);
+          }
+          if (recordChange && !isEditObject(originalValue)) {
+            this.#setChanges(
+              this.#changes.concat([
+                [
+                  {
+                    key,
+                    column: columnName,
+                    previous: originalValue,
+                    value: valueForDataSource as VuuRowDataItemType,
+                  },
+                ],
+              ]),
+            );
+          }
         }
 
         return response;

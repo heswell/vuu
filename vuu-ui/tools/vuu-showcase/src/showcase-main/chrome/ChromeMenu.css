@@ -1,0 +1,85 @@
+.ShowcaseMenu.saltMenuPanel {
+  background: var(--sc-surface);
+  border: 1px solid var(--sc-border);
+  border-radius: var(--sc-radius);
+  box-shadow: var(--sc-shadow-2);
+  color: var(--sc-text);
+  font-family: var(--sc-font);
+  min-width: 220px;
+  padding: 4px;
+
+  .saltMenuItem {
+    border-radius: var(--sc-radius-sm);
+    color: var(--sc-text);
+    font-size: 13px;
+    gap: 10px;
+    min-height: 32px;
+    padding: 0 10px;
+
+    .ShowcaseChromeIcon {
+      color: var(--sc-text-2);
+      flex: none;
+    }
+
+    &:hover,
+    &:focus-visible,
+    &.saltMenuItem-focusVisible {
+      background: var(--sc-surface-2);
+    }
+  }
+
+  .saltMenuItem.ShowcaseMenu-danger {
+    border-top: 1px solid var(--sc-border);
+    border-radius: 0 0 var(--sc-radius-sm) var(--sc-radius-sm);
+    color: var(--sc-danger);
+    margin-top: 4px;
+
+    .ShowcaseChromeIcon {
+      color: var(--sc-danger);
+    }
+
+    &:hover,
+    &:focus-visible {
+      background: var(--sc-danger-soft);
+    }
+  }
+}
+
+.ShowcaseMenu-heading {
+  color: var(--sc-text-3);
+  font-size: 11.5px;
+  overflow: hidden;
+  padding: 6px 10px 4px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ShowcaseMenu-separator {
+  background: var(--sc-border);
+  height: 1px;
+  margin: 4px 2px;
+}
+
+.ShowcaseMenu-shortcut {
+  color: var(--sc-text-4);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 16px;
+  white-space: nowrap;
+}
+
+/* keeps menu item text aligned when an item has no icon */
+.ShowcaseMenu-iconSpacer {
+  flex: none;
+  width: 14px;
+}
+
+.ShowcaseMenu-footer {
+  border-top: 1px solid var(--sc-border);
+  color: var(--sc-text-3);
+  font-size: 11.5px;
+  line-height: 1.4;
+  margin-top: 4px;
+  max-width: 240px;
+  padding: 8px 10px 4px;
+}

@@ -1,20 +1,21 @@
-export * from "./calendar";
 export * from "./column-picker";
 export * from "./common-hooks";
 export {
   ContextPanelProvider,
   useContextPanel,
+  useContextPanelAvailable,
   useHideContextPanel,
   type ShowContextPanel,
 } from "./context-panel-provider/ContextPanelProvider";
 export * from "./cycle-state-button";
-export * from "./date-input";
-export * from "./date-picker";
 export * from "./drag-drop";
 export * from "./editable";
 export * from "./editable-label";
 export * from "./expando-input";
-export { HoverOverlay } from "./hover-overlay/HoverOverlay";
+export {
+  HoverOverlay,
+  type HoverOverlayProps,
+} from "./hover-overlay/HoverOverlay";
 export * from "./icon-button";
 export * from "./instrument-picker";
 export { ItemPicker, type ItemPickerProps } from "./item-picker/ItemPicker";
@@ -22,6 +23,7 @@ export { type ItemDescriptor } from "./item-picker/useItemPicker";
 export * from "./measured-container";
 export { ModalProvider, useModal } from "./modal-provider/ModalProvider";
 export * from "./overflow-container";
+export * from "./popup-menu";
 export * from "./price-ticker";
 export { Prompt, type PromptProps } from "./prompt/Prompt";
 export { SortableList, SortableOption } from "./sortable-list/SortableList";

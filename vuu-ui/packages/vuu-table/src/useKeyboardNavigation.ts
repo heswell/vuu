@@ -50,6 +50,7 @@ export const isNavigationKey = (
 ): key is NavigationKey => {
   switch (navigationStyle) {
     case "cell":
+    case "editable-cell":
     case "tree":
       return cellNavigationKeys.has(key as NavigationKey);
     case "row":
@@ -117,12 +118,17 @@ export interface NavigationHookProps {
   defaultHighlightedIndex?: number;
   disableFocus?: boolean;
   disableHighlightOnFocus?: boolean;
-  editSessionInProgress?: boolean;
+  /** Arrow keys move only between editable cells */
+  editableCellsOnly?: boolean;
   focusCell: FocusCell;
   focusCellWhenRendered: FocusCellWhenRendered;
   highlightedIndex?: number;
   label?: string;
   navigationStyle: TableNavigationStyle;
+  /**
+   * Pinned rows are included in headerCount, but are navigable data rows.
+   */
+  pinnedRowCount?: number;
   viewportRange: VuuRange;
   onHighlight?: (idx: number) => void;
   onToggleGroup: GroupToggleHandler;
@@ -139,12 +145,13 @@ export const useKeyboardNavigation = ({
   containerRef,
   defaultHighlightedIndex,
   disableHighlightOnFocus,
-  editSessionInProgress,
+  editableCellsOnly,
   focusCell,
   focusCellWhenRendered,
   headerCount,
   highlightedIndex: highlightedIndexProp,
   navigationStyle,
+  pinnedRowCount = 0,
   requestScroll,
   onHighlight,
   onToggleGroup,
@@ -199,13 +206,20 @@ export const useKeyboardNavigation = ({
       key: "PageDown" | "PageUp" | "Home" | "End",
       [rowIdx, colIdx]: CellPos,
     ): CellPos => {
-      const minRowIndex = headerCount + 1;
+      // Home and PageUp treat pinned rows and body rows as a single list
+      const minRowIndex = headerCount - pinnedRowCount + 1;
       let newRowIdx = rowIdx;
       switch (key) {
         case "PageDown": {
           newRowIdx = Math.min(maxRowIndex, rowIdx + viewportRowCount);
           if (newRowIdx !== rowIdx) {
-            requestScroll?.({ type: "scroll-page", direction: "down" });
+            if (rowIdx <= headerCount) {
+              // From a pinned row, the target is within the first page of
+              // the body.
+              requestScroll?.({ type: "scroll-end", direction: "home" });
+            } else {
+              requestScroll?.({ type: "scroll-page", direction: "down" });
+            }
           }
           break;
         }
@@ -233,7 +247,7 @@ export const useKeyboardNavigation = ({
       }
       return [newRowIdx, colIdx];
     },
-    [headerCount, maxRowIndex, requestScroll, viewportRowCount],
+    [headerCount, maxRowIndex, pinnedRowCount, requestScroll, viewportRowCount],
   );
 
   const handleFocus = useCallback(() => {
@@ -298,7 +312,7 @@ export const useKeyboardNavigation = ({
         onToggleGroup(treeNodeOperation, rowIdx - headerCount - 1);
       } else if (treeNodeOperation === "level-up") {
         [nextRowIdx, nextColIdx] = getLevelUp(containerRef, cellPos);
-      } else if (editSessionInProgress) {
+      } else if (editableCellsOnly) {
         [nextRowIdx, nextColIdx] = getNextEditableCellPos(
           containerRef,
           key,
@@ -325,7 +339,7 @@ export const useKeyboardNavigation = ({
       nextPageItemIdx,
       focusCellWhenRendered,
       containerRef,
-      editSessionInProgress,
+      editableCellsOnly,
       onToggleGroup,
       headerCount,
       columnCount,
@@ -400,7 +414,11 @@ export const useKeyboardNavigation = ({
           moveHighlightedRow(e.key);
         } else if (navigationStyle !== "none") {
           if (!focusControlWithinCell(e, cell)) {
-            navigateChildItems(navigationStyle, e.key, e.shiftKey);
+            navigateChildItems(
+              navigationStyle === "tree" ? "tree" : "cell",
+              e.key,
+              e.shiftKey,
+            );
           }
         }
         // }

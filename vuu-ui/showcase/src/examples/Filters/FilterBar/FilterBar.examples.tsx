@@ -1,4 +1,8 @@
-import { FilterBar, FilterBarProps } from "@vuu-ui/vuu-filters";
+import {
+  FilterBar,
+  FilterBarProps,
+  type QuickFilterValues,
+} from "@vuu-ui/vuu-filters";
 import type {
   Filter,
   FilterHandler,
@@ -6,6 +10,7 @@ import type {
 } from "@vuu-ui/vuu-filter-types";
 import {
   CSSProperties,
+  isValidElement,
   ReactElement,
   SyntheticEvent,
   useCallback,
@@ -14,10 +19,28 @@ import {
   useRef,
   useState,
 } from "react";
-import { Input, ToggleButton, ToggleButtonGroup } from "@salt-ds/core";
+import {
+  Input,
+  Pill,
+  Text,
+  ToggleButton,
+  ToggleButtonGroup,
+} from "@salt-ds/core";
 import { getSchema } from "@vuu-ui/vuu-data-test";
 import { ColumnDescriptor } from "@vuu-ui/vuu-table-types";
-import { DataSourceProvider, toColumnName, useData } from "@vuu-ui/vuu-utils";
+import {
+  DataSourceProvider,
+  toColumnName,
+  useData,
+  VuuShellLocation,
+} from "@vuu-ui/vuu-utils";
+import { FlexboxLayout } from "@vuu-ui/vuu-layout";
+import { ContextPanel, type ContextPanelProps } from "@vuu-ui/vuu-shell";
+import {
+  ContextPanelProvider,
+  Icon,
+  type ShowContextPanel,
+} from "@vuu-ui/vuu-ui-controls";
 
 const useInstrumentsDataSource = () => {
   const instrumentsSchema = getSchema("instruments");
@@ -80,6 +103,7 @@ const DefaultFilterBarCore = ({
   onFilterDeleted,
   onFilterRenamed,
   onFilterStateChanged,
+  style,
   variant,
 }: Partial<FilterBarProps>) => {
   const [filterStruct, setFilterStruct] = useState<Filter | null>(null);
@@ -143,6 +167,7 @@ const DefaultFilterBarCore = ({
           onFilterDeleted={handleFilterDeleted}
           onFilterRenamed={handleFilterRenamed}
           onFilterStateChanged={handleFilterStateChange}
+          style={style}
           vuuTable={tableSchema.table}
           variant={variant}
         />
@@ -264,6 +289,37 @@ export const FilterBarOneSimpleFilter = () => {
         filterState={{
           filters: [
             { column: "currency", name: "Filter One", op: "=", value: "EUR" },
+          ],
+          activeIndices: [],
+        }}
+      />
+    </DataSourceProvider>
+  );
+};
+
+/** tags=data-consumer */
+export const FilterBarMixedNestedFilter = () => {
+  const dataSource = useInstrumentsDataSource();
+
+  return (
+    <DataSourceProvider dataSource={dataSource}>
+      <FilterBarTemplate
+        filterState={{
+          filters: [
+            {
+              name: "Mixed",
+              op: "and",
+              filters: [
+                { column: "currency", op: "=", value: "EUR" },
+                {
+                  op: "or",
+                  filters: [
+                    { column: "exchange", op: "=", value: "XLON" },
+                    { column: "lotSize", op: ">", value: 1000 },
+                  ],
+                },
+              ],
+            },
           ],
           activeIndices: [],
         }}
@@ -467,9 +523,37 @@ export const QuickFiltersThreeColumns = () => {
   );
 };
 
+/**
+ * Column labels, as a Table shows them in column headers, that differ from
+ * the column names. Filters show the labels and are built with the names.
+ */
+const INSTRUMENT_COLUMN_LABELS: Record<string, string> = {
+  bbg: "Bloomberg ID",
+  currency: "Ccy",
+  description: "Name",
+  exchange: "Venue",
+  isin: "ISIN",
+  lotSize: "Lot size",
+  ric: "RIC",
+  lastUpdated: "Last updated",
+};
+
+const useLabelledInstrumentColumns = () =>
+  useMemo<ColumnDescriptor[]>(
+    () =>
+      [...getSchema("instruments").columns, lastUpdatedColumn].map(
+        (column) => ({
+          ...column,
+          label: INSTRUMENT_COLUMN_LABELS[column.name],
+        }),
+      ),
+    [],
+  );
+
 /** tags=data-consumer */
 export const FullFilters = () => {
   const dataSource = useInstrumentsDataSource();
+  const columnDescriptors = useLabelledInstrumentColumns();
 
   return (
     <>
@@ -478,8 +562,221 @@ export const FullFilters = () => {
       .vuuFilterBar { width: 100%; }
   `}</style>
       <DataSourceProvider dataSource={dataSource}>
-        <FilterBarTemplate variant="full-filters" />
+        <FilterBarTemplate
+          QuickFilterProps={{
+            quickFilterColumns: ["currency", "exchange", "lotSize"],
+          }}
+          columnDescriptors={columnDescriptors}
+          filterState={{
+            filters: [
+              { column: "currency", name: "Euro trades", op: "=", value: "EUR" },
+              { column: "exchange", name: "London", op: "=", value: "XLON" },
+              { column: "lotSize", name: "Large lots", op: ">", value: 1000 },
+            ],
+            activeIndices: [0],
+          }}
+          variant="full-filters"
+        />
       </DataSourceProvider>
     </>
+  );
+};
+
+/**
+ * FullFilters inside a layout with a context panel. The quick filter column
+ * chooser opens in the context panel, so the bar does not shift under the
+ * picker as columns are added.
+ *
+ * tags=data-consumer
+ */
+export const FullFiltersWithContextPanel = () => {
+  const dataSource = useInstrumentsDataSource();
+  const columnDescriptors = useLabelledInstrumentColumns();
+  const [contextPanelProps, setContextPanelProps] = useState<
+    ContextPanelProps | undefined
+  >(undefined);
+
+  const showContextPanel = useCallback<ShowContextPanel>((content, title) => {
+    if (isValidElement(content)) {
+      setContextPanelProps({ content, expanded: true, title });
+    }
+  }, []);
+  const hideContextPanel = useCallback(() => {
+    setContextPanelProps(undefined);
+  }, []);
+
+  return (
+    <ContextPanelProvider
+      hideContextPanel={hideContextPanel}
+      showContextPanel={showContextPanel}
+    >
+      <style>{`
+      .filter-container { background: var(--salt-container-secondary-background);}
+      .vuuFilterBar { width: 100%; }
+  `}</style>
+      <FlexboxLayout style={{ height: 600, width: "100%" }}>
+        <div style={{ flex: 1, position: "relative" }}>
+          <DataSourceProvider dataSource={dataSource}>
+            <FilterBarTemplate
+              QuickFilterProps={{
+                quickFilterColumns: ["currency", "exchange", "lotSize"],
+              }}
+              columnDescriptors={columnDescriptors}
+              filterState={{
+                filters: [
+                  {
+                    column: "currency",
+                    name: "Euro trades",
+                    op: "=",
+                    value: "EUR",
+                  },
+                  { column: "exchange", name: "London", op: "=", value: "XLON" },
+                ],
+                activeIndices: [0],
+              }}
+              variant="full-filters"
+            />
+          </DataSourceProvider>
+        </div>
+        <ContextPanel
+          {...contextPanelProps}
+          id={VuuShellLocation.ContextPanel}
+          overlay
+        />
+      </FlexboxLayout>
+    </ContextPanelProvider>
+  );
+};
+
+/**
+ * More filters than fit on one row: labels truncate, then filters move
+ * into the "+N" menu at the end of the row.
+ *
+ * tags=data-consumer
+ */
+export const FilterBarOverflow = () => {
+  const dataSource = useInstrumentsDataSource();
+  const names = [
+    "Euro trades",
+    "London",
+    "Large orders",
+    "Buys only",
+    "Tech names",
+    "Today",
+    "Desk 4 flow",
+    "High touch",
+    "Algo fills",
+  ];
+  return (
+    <DataSourceProvider dataSource={dataSource}>
+      <div style={{ position: "relative", width: 560 }}>
+        <FilterBarTemplate
+          filterState={{
+            filters: names.map((name, i) => ({
+              column: "lotSize",
+              name,
+              op: ">",
+              value: i * 100,
+            })),
+            activeIndices: [0, 1, 5, 8],
+          }}
+          style={{ width: "100%" }}
+        />
+      </div>
+    </DataSourceProvider>
+  );
+};
+
+const QUICK_FILTER_COLUMN_SETS: Record<string, string[]> = {
+  Listing: ["currency", "exchange", "lotSize"],
+  Identifiers: ["bbg", "isin", "ric"],
+};
+
+/**
+ * The host owns the quick filter values. Each column set shows its own quick
+ * filter columns. Values on columns outside the current set still apply
+ * (applyHiddenValues) and are listed under "Also applied", where the host
+ * can clear them.
+ *
+ * tags=data-consumer
+ */
+export const ControlledQuickFilterValues = () => {
+  const dataSource = useInstrumentsDataSource();
+  const columnDescriptors = useLabelledInstrumentColumns();
+  const [columnSet, setColumnSet] = useState("Listing");
+  const [quickFilterValues, setQuickFilterValues] = useState<QuickFilterValues>(
+    { currency: { op: "=", value: "EUR" } },
+  );
+  const [quickFilterCount, setQuickFilterCount] = useState(0);
+
+  const quickFilterColumns = QUICK_FILTER_COLUMN_SETS[columnSet];
+  const hiddenValues = Object.entries(quickFilterValues).filter(
+    ([name]) => !quickFilterColumns.includes(name),
+  );
+
+  const clearValue = (name: string) =>
+    setQuickFilterValues(({ [name]: _, ...rest }) => rest);
+
+  const getLabel = (name: string) =>
+    columnDescriptors.find((column) => column.name === name)?.label ?? name;
+
+  return (
+    <DataSourceProvider dataSource={dataSource}>
+      <style>{`
+      .filter-container { background: var(--salt-container-secondary-background);}
+      .vuuFilterBar { width: 100%; }
+  `}</style>
+      <div style={{ display: "flex", gap: 8, padding: "8px 20px" }}>
+        <ToggleButtonGroup
+          aria-label="Column set"
+          onChange={(e) => setColumnSet(e.currentTarget.value)}
+          value={columnSet}
+        >
+          {Object.keys(QUICK_FILTER_COLUMN_SETS).map((name) => (
+            <ToggleButton key={name} value={name}>
+              {name}
+            </ToggleButton>
+          ))}
+        </ToggleButtonGroup>
+        {hiddenValues.length > 0 ? <Text>Also applied</Text> : null}
+        {hiddenValues.map(([name, { op, value }]) => (
+          <Pill
+            aria-label={`Clear ${getLabel(name)}`}
+            key={name}
+            onClick={() => clearValue(name)}
+          >
+            {`${getLabel(name)} ${op} ${value}`}
+            <Icon name="close" size={10} />
+          </Pill>
+        ))}
+      </div>
+      <input
+        data-testid="quick-filter-values"
+        hidden
+        readOnly
+        value={JSON.stringify(quickFilterValues)}
+      />
+      <input
+        data-testid="quick-filter-count"
+        hidden
+        readOnly
+        value={quickFilterCount}
+      />
+      <div style={{ position: "relative" }}>
+        <DefaultFilterBarCore
+          QuickFilterProps={{
+            allowAddColumn: false,
+            applyHiddenValues: true,
+            onQuickFilterChange: (_filter, count) =>
+              setQuickFilterCount(count),
+            onQuickFilterValuesChange: setQuickFilterValues,
+            quickFilterColumns,
+            quickFilterValues,
+          }}
+          columnDescriptors={columnDescriptors}
+          variant="quick-filters-only"
+        />
+      </div>
+    </DataSourceProvider>
   );
 };

@@ -1,3 +1,4 @@
+import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../../../../../playwright/fixtures";
 import { PwTable } from "@vuu-ui/vuu-playwright-helpers";
 
@@ -34,6 +35,44 @@ test.describe("useEditableTable session readiness", () => {
 
     await expect(readiness).toHaveAttribute("data-session", "true");
     await expect(readiness).toHaveAttribute("data-ready", "true");
+  });
+
+  test("exits edit mode and restores the source table when the session datasource unsubscribes after edits", async ({
+    mount,
+    page,
+  }) => {
+    await mount("Table/Editing/UseEditableTableSessionReadiness", {
+      delaySubscription: false,
+    });
+
+    const readiness = page.locator("output");
+    await expect(readiness).toHaveAttribute("data-mode", "view");
+    await page.getByRole("button", { name: "Start edit session" }).click();
+    await expect(readiness).toHaveAttribute("data-mode", "edit");
+    await expect(readiness).toHaveAttribute("data-session", "true");
+    await expect(readiness).toHaveAttribute("data-ready", "true");
+    await expect(readiness).toHaveAttribute("data-dirty", "false");
+
+    const lotSizeInput = page.getByRole("textbox", { name: "lotSize" }).first();
+    await expect(lotSizeInput).toBeVisible();
+    const originalLotSize = await lotSizeInput.inputValue();
+
+    await lotSizeInput.dblclick();
+    await lotSizeInput.fill("999");
+    await lotSizeInput.press("Enter");
+    await expect(readiness).toHaveAttribute("data-dirty", "true");
+
+    await page.getByRole("button", { name: "Disconnect session" }).click();
+
+    await expect(readiness).toHaveAttribute("data-mode", "view");
+    await expect(readiness).toHaveAttribute("data-session", "false");
+    await expect(readiness).toHaveAttribute("data-ready", "false");
+    await expect(readiness).toHaveAttribute("data-dirty", "false");
+    await expect(readiness).toHaveAttribute("data-dirty-at-cancel", "false");
+    await expect(page.getByRole("textbox", { name: "lotSize" })).toHaveCount(0);
+    await expect(
+      page.locator('[role="row"][aria-rowindex="2"] [data-field="lotSize"]'),
+    ).toHaveText(originalLotSize);
   });
 });
 
@@ -359,6 +398,54 @@ test.describe("Test table editing", () => {
     );
   });
 
+  test("does not commit an inline row when an optional column has an invalid value", async ({
+    mount,
+    page,
+  }) => {
+    await mount("Table/Editing/TestTableEmpty", {
+      optionalColumns: ["quantity"],
+    });
+    await page.getByRole("radio", { name: "Edit" }).click();
+
+    const inlineAddRow = page.locator(".vuuInlineAddRow");
+    const id = inlineAddRow.getByRole("textbox", { name: "id", exact: true });
+    const description = inlineAddRow.getByRole("textbox", {
+      name: "description",
+    });
+    const quantity = inlineAddRow.getByRole("textbox", { name: "quantity" });
+    const price = inlineAddRow.getByRole("textbox", { name: "price" });
+    const externalId = inlineAddRow.getByRole("textbox", {
+      name: "externalId",
+    });
+
+    await id.fill("TEST-006");
+    await id.press("Enter");
+    await description.fill("Foxtrot");
+    await description.press("Enter");
+    await quantity.fill("invalid");
+    await quantity.press("Enter");
+    await expect(quantity.locator("..")).toContainClass(
+      "vuuTableInputCell-error",
+    );
+
+    await price.fill("607.5");
+    await price.press("Enter");
+    await externalId.fill("1006");
+    await externalId.press("Enter");
+
+    // Row should not be committed because optional quantity has an invalid value
+    await expect(page.locator(".vuuTableRow-inserted")).toHaveCount(0);
+    await expect(id).toHaveValue("TEST-006");
+    await expect(quantity).toBeFocused();
+
+    // Clearing the optional quantity clears the error and commits the row
+    await quantity.fill("");
+    await quantity.press("Enter");
+
+    await expect(page.locator(".vuuTableRow-inserted")).toHaveCount(1);
+    await expect(id).toHaveValue("");
+  });
+
   test("updates and deletes existing rows", async ({ mount, page }) => {
     await mount("Table/Editing/TestTableFIveRows");
     await page.getByRole("radio", { name: "Edit" }).click();
@@ -378,6 +465,733 @@ test.describe("Test table editing", () => {
       .click();
     await page.getByRole("button", { name: "Delete" }).click();
     await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  });
+});
+
+const getInlineAddRowEditors = (page: Page) => {
+  const inlineAddRow = page.locator(".vuuInlineAddRow");
+  return {
+    id: inlineAddRow.getByRole("textbox", { name: "id", exact: true }),
+    description: inlineAddRow.getByRole("textbox", { name: "description" }),
+    quantity: inlineAddRow.getByRole("textbox", { name: "quantity" }),
+    price: inlineAddRow.getByRole("textbox", { name: "price" }),
+    externalId: inlineAddRow.getByRole("textbox", { name: "externalId" }),
+  };
+};
+
+const getInsertedRows = (page: Page) => page.locator(".vuuTableRow-inserted");
+
+/**
+ * The inline add row moves focus in a requestAnimationFrame after a commit.
+ * Wait for that to happen so the next action is not raced by a focus change.
+ */
+const waitForFocusToSettle = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+      ),
+  );
+
+const commitValue = async (editor: Locator, value: string) => {
+  await editor.fill(value);
+  await editor.press("Enter");
+  await waitForFocusToSettle(editor.page());
+};
+
+const expectError = (editor: Locator) =>
+  expect(editor.locator("..")).toContainClass("vuuTableInputCell-error");
+
+const expectNoError = (editor: Locator) =>
+  expect(editor.locator("..")).not.toContainClass("vuuTableInputCell-error");
+
+const expectErrorMessage = async (
+  page: Page,
+  editor: Locator,
+  message: string,
+) => {
+  await editor.locator("..").locator(".vuuTableInputCell-icon").hover();
+  await expect(page.getByRole("tooltip")).toContainText(message);
+};
+
+test.describe("Inline add row with a dropdown final column", () => {
+  test.beforeEach(async ({ mount, page }) => {
+    await mount("Table/Editing/TestTableEmptyFinalDropdown");
+    await page.getByRole("radio", { name: "Edit" }).click();
+  });
+
+  const finalDropdown = (page: Page) =>
+    page
+      .locator(".vuuInlineAddRow")
+      .locator('[data-field="externalId"]')
+      .getByRole("combobox");
+
+  test("Enter opens the list, Enter again chooses a value and inserts the row", async ({
+    page,
+  }) => {
+    const { id, description, quantity, price } = getInlineAddRowEditors(page);
+    await commitValue(id, "TEST-006");
+    await commitValue(description, "Foxtrot");
+    await commitValue(quantity, "72");
+    await commitValue(price, "607.5");
+
+    const externalId = finalDropdown(page);
+    await externalId.focus();
+    await externalId.press("Enter");
+    await expect(page.getByRole("listbox")).toBeVisible();
+    // Enter chooses the highlighted option
+    await expect(externalId).toHaveAttribute("aria-activedescendant", /.+/);
+    await expect(getInsertedRows(page)).toHaveCount(0);
+
+    await externalId.press("Enter");
+
+    const insertedRows = getInsertedRows(page);
+    await expect(insertedRows).toHaveCount(1);
+    await expect(insertedRows.locator('[data-field="externalId"]')).toHaveText(
+      "1001",
+    );
+    await expect(id).toHaveValue("");
+    await expect(id).toBeFocused();
+  });
+
+  test("Enter choosing a value in an incomplete row flags the missing values", async ({
+    page,
+  }) => {
+    const { id } = getInlineAddRowEditors(page);
+    await commitValue(id, "TEST-006");
+
+    const externalId = finalDropdown(page);
+    await externalId.focus();
+    await externalId.press("Enter");
+    await expect(page.getByRole("listbox")).toBeVisible();
+    // Enter chooses the highlighted option
+    await expect(externalId).toHaveAttribute("aria-activedescendant", /.+/);
+    await externalId.press("Enter");
+
+    await expect(getInsertedRows(page)).toHaveCount(0);
+    const { description } = getInlineAddRowEditors(page);
+    await expect(description).toHaveAttribute("aria-invalid", "true");
+    await expect(description).toBeFocused();
+  });
+});
+
+test.describe("Inline add row with optional columns", () => {
+  test.describe("optional columns before the final column", () => {
+    test.beforeEach(async ({ mount, page }) => {
+      await mount("Table/Editing/TestTableEmptyOptionalColumns");
+      await page.getByRole("radio", { name: "Edit" }).click();
+    });
+
+    test("inserts a row when the optional columns are left blank", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "id", exact: true }),
+      ).toHaveValue("TEST-006");
+      await expect(
+        insertedRows.getByRole("textbox", { name: "description" }),
+      ).toHaveValue("");
+      await expect(
+        insertedRows.getByRole("textbox", { name: "quantity" }),
+      ).toHaveValue("");
+      await expect(
+        insertedRows.getByRole("textbox", { name: "price" }),
+      ).toHaveValue("607.5");
+
+      await expect(id).toHaveValue("");
+      await expect(description).toHaveValue("");
+      await expect(quantity).toHaveValue("");
+      await expect(id).toBeFocused();
+    });
+
+    test("includes values entered in the optional columns", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "72");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "description" }),
+      ).toHaveValue("Foxtrot");
+      await expect(
+        insertedRows.getByRole("textbox", { name: "quantity" }),
+      ).toHaveValue("72");
+    });
+
+    test("does not mark blank optional columns as invalid when a required column is missing", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(id).toHaveAttribute("aria-invalid", "true");
+      await expect(description).not.toHaveAttribute("aria-invalid", "true");
+      await expect(quantity).not.toHaveAttribute("aria-invalid", "true");
+      await expect(id).toBeFocused();
+    });
+
+    test("inserts a row after an invalid optional value is cleared one character at a time", async ({
+      page,
+    }) => {
+      const { id, quantity, price, externalId } = getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await quantity.pressSequentially("abc");
+      await quantity.press("Enter");
+      await waitForFocusToSettle(page);
+      await expect(quantity.locator("..")).toContainClass(
+        "vuuTableInputCell-error",
+      );
+
+      await quantity.press("Backspace");
+      await quantity.press("Backspace");
+      await quantity.press("Backspace");
+      await expect(quantity).toHaveValue("");
+      await quantity.press("Enter");
+      await expect(quantity.locator("..")).not.toContainClass(
+        "vuuTableInputCell-error",
+      );
+
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "quantity" }),
+      ).toHaveValue("");
+    });
+
+    test("does not insert a row while an optional column holds an invalid value", async ({
+      page,
+    }) => {
+      const { id, quantity, price, externalId } = getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await quantity.pressSequentially("abc");
+      await quantity.press("Enter");
+      await waitForFocusToSettle(page);
+      await expect(quantity.locator("..")).toContainClass(
+        "vuuTableInputCell-error",
+      );
+
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(id).toHaveValue("TEST-006");
+    });
+
+    test("Escape on an invalid optional value clears the error so the row can be inserted", async ({
+      page,
+    }) => {
+      const { id, quantity, price, externalId } = getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await quantity.pressSequentially("abc");
+      await quantity.press("Enter");
+      await waitForFocusToSettle(page);
+      await expectError(quantity);
+
+      await quantity.press("Escape");
+      await expect(quantity).toHaveValue("");
+      await expectNoError(quantity);
+
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      await expect(getInsertedRows(page)).toHaveCount(1);
+    });
+
+    test("correcting an invalid optional value inserts the corrected value", async ({
+      page,
+    }) => {
+      const { id, quantity, price, externalId } = getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await quantity.pressSequentially("abc");
+      await quantity.press("Enter");
+      await waitForFocusToSettle(page);
+      await expectError(quantity);
+
+      await commitValue(quantity, "72");
+      await expectNoError(quantity);
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "quantity" }),
+      ).toHaveValue("72");
+    });
+  });
+
+  test.describe("optional final column", () => {
+    test.beforeEach(async ({ mount, page }) => {
+      await mount("Table/Editing/TestTableEmptyOptionalFinalColumn");
+      await page.getByRole("radio", { name: "Edit" }).click();
+    });
+
+    test("inserts a row when the optional final column is left blank", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "72");
+      await commitValue(price, "607.5");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "externalId" }),
+      ).toHaveValue("");
+      await expect(externalId).toHaveValue("");
+    });
+
+    test("Tab moves on from a complete row, Enter in the empty final cell inserts it", async ({
+      browserName,
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "72");
+      await price.fill("607.5");
+      await price.press("Tab");
+
+      // WebKit on macOS skips checkboxes when tabbing
+      if (browserName !== "webkit" || process.platform !== "darwin") {
+        const enabled = page
+          .locator(".vuuInlineAddRow")
+          .locator('[data-field="enabled"] input');
+        await expect(enabled).toBeFocused();
+        await enabled.press("Tab");
+      }
+      await expect(externalId).toBeFocused();
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(price).toHaveValue("607.5");
+
+      await externalId.press("Enter");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "price" }),
+      ).toHaveValue("607.5");
+      await expect(id).toHaveValue("");
+    });
+
+    test("does not insert a row while the optional final column holds an invalid value", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await externalId.pressSequentially("abc");
+      await externalId.press("Enter");
+      await waitForFocusToSettle(page);
+      await expectError(externalId);
+
+      await commitValue(id, "TEST-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "72");
+      await commitValue(price, "607.5");
+
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(externalId).toBeFocused();
+
+      await commitValue(externalId, "");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "externalId" }),
+      ).toHaveValue("");
+    });
+  });
+});
+
+test.describe("Edit validation", () => {
+  test.describe("client-side rules", () => {
+    test.beforeEach(async ({ mount, page }) => {
+      await mount("Table/Editing/TestTableFiveRowsClientValidation");
+      await page.getByRole("radio", { name: "Edit" }).click();
+    });
+
+    test("rejects a commit that breaks a commit-phase rule on an existing row", async ({
+      page,
+    }) => {
+      const description = page
+        .getByRole("textbox", { name: "description" })
+        .nth(1);
+      await expect(description).toHaveValue("Alpha");
+      await description.dblclick();
+      await description.pressSequentially("Much too long a description");
+      await expect(description.locator("..")).not.toContainClass(
+        "vuuTableInputCell-error",
+      );
+      await description.press("Enter");
+
+      await expect(description.locator("..")).toContainClass(
+        "vuuTableInputCell-error",
+      );
+      await expect(description).toHaveAttribute("aria-invalid", "true");
+      await expectErrorMessage(
+        page,
+        description,
+        "description must be at most 12 characters",
+      );
+      await expect(page.getByRole("button", { name: "Submit" })).toBeDisabled();
+    });
+
+    test("flags a change-phase rule as soon as the value breaks it", async ({
+      page,
+    }) => {
+      const quantity = page.getByRole("textbox", { name: "quantity" }).nth(1);
+      await expect(quantity).toHaveValue("12");
+      await quantity.dblclick();
+      await quantity.pressSequentially("1x");
+
+      await expect(quantity.locator("..")).toContainClass(
+        "vuuTableInputCell-error",
+      );
+      await expectErrorMessage(
+        page,
+        quantity,
+        "quantity must contain digits only",
+      );
+
+      await quantity.press("Backspace");
+      await expect(quantity).toHaveValue("1");
+      await expect(quantity.locator("..")).not.toContainClass(
+        "vuuTableInputCell-error",
+      );
+    });
+
+    test("does not add a row while a client rule fails, adds it once corrected", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "test-006");
+      await expect(id.locator("..")).toContainClass("vuuTableInputCell-error");
+
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "72");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(id).toBeFocused();
+
+      await commitValue(id, "TEST-006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "id", exact: true }),
+      ).toHaveValue("TEST-006");
+    });
+
+    test("correcting a rule failure on an existing row clears the error and enables Submit", async ({
+      page,
+    }) => {
+      const submitButton = page.getByRole("button", { name: "Submit" });
+      const description = page
+        .getByRole("textbox", { name: "description" })
+        .nth(1);
+      await description.dblclick();
+      await description.pressSequentially("Much too long a description");
+      await description.press("Enter");
+      await expectError(description);
+      await expect(submitButton).toBeDisabled();
+
+      await description.press("ControlOrMeta+a");
+      await description.pressSequentially("Short");
+      await description.press("Enter");
+
+      await expectNoError(description);
+      await expect(description).toHaveValue("Short");
+      await expect(submitButton).toBeEnabled();
+    });
+
+    test("Escape after a rule failure on an existing row restores the original value", async ({
+      page,
+    }) => {
+      const description = page
+        .getByRole("textbox", { name: "description" })
+        .nth(1);
+      await description.dblclick();
+      await description.pressSequentially("Much too long a description");
+      await description.press("Enter");
+      await expectError(description);
+
+      await description.press("Escape");
+
+      await expect(description).toHaveValue("Alpha");
+      await expectNoError(description);
+      await expect(page.getByRole("button", { name: "Submit" })).toBeDisabled();
+    });
+
+    test("does not apply rules to an optional column left blank when adding a row", async ({
+      page,
+    }) => {
+      const { id, quantity, price, externalId } = getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await commitValue(quantity, "72");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "description" }),
+      ).toHaveValue("");
+    });
+
+    test("does not add a row while an optional column breaks a rule", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await commitValue(description, "Much too long a description");
+      await expectError(description);
+      await commitValue(quantity, "72");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(description).toBeFocused();
+
+      await commitValue(description, "Foxtrot");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "description" }),
+      ).toHaveValue("Foxtrot");
+    });
+
+    test("flags a change-phase rule in the add row and does not add the row", async ({
+      page,
+    }) => {
+      const { id, quantity, price, externalId } = getInlineAddRowEditors(page);
+
+      await commitValue(id, "TEST-006");
+      await quantity.pressSequentially("7x");
+      await expectError(quantity);
+      await quantity.press("Enter");
+      await waitForFocusToSettle(page);
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(quantity).toBeFocused();
+    });
+  });
+
+  test.describe("server-side rules", () => {
+    test.beforeEach(async ({ mount, page }) => {
+      await mount("Table/Editing/TestTableFiveRowsServerValidation");
+      await page.getByRole("radio", { name: "Edit" }).click();
+    });
+
+    test("rejects an edit the server refuses on an existing row", async ({
+      page,
+    }) => {
+      const quantity = page.getByRole("textbox", { name: "quantity" }).nth(1);
+      await expect(quantity).toHaveValue("12");
+      await quantity.dblclick();
+      await quantity.pressSequentially("5000");
+      await quantity.press("Enter");
+
+      await expect(quantity.locator("..")).toContainClass(
+        "vuuTableInputCell-error",
+      );
+      await expect(quantity).toHaveAttribute("aria-invalid", "true");
+      await expectErrorMessage(
+        page,
+        quantity,
+        "quantity must be between 1 and 1000",
+      );
+      await expect(page.getByRole("button", { name: "Submit" })).toBeDisabled();
+    });
+
+    test("accepts an edit the server allows on an existing row", async ({
+      page,
+    }) => {
+      const quantity = page.getByRole("textbox", { name: "quantity" }).nth(1);
+      await quantity.dblclick();
+      await quantity.pressSequentially("500");
+      await quantity.press("Enter");
+
+      await expect(quantity.locator("..")).not.toContainClass(
+        "vuuTableInputCell-error",
+      );
+      await expect(quantity).toHaveValue("500");
+      await expect(page.getByRole("button", { name: "Submit" })).toBeEnabled();
+    });
+
+    test("does not add a row the server rejects", async ({ page }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "VAL-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "5000");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      await expect(getInsertedRows(page)).toHaveCount(0);
+      await expect(externalId).toHaveAttribute("aria-invalid", "true");
+      await expectErrorMessage(
+        page,
+        externalId,
+        "quantity must be between 1 and 1000",
+      );
+      await expect(id).toHaveValue("VAL-006");
+      await expect(quantity).toHaveValue("5000");
+    });
+
+    test("adds a row the server accepts", async ({ page }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "VAL-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "72");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "quantity" }),
+      ).toHaveValue("72");
+    });
+
+    test("correcting a server-rejected edit clears the error and enables Submit", async ({
+      page,
+    }) => {
+      const submitButton = page.getByRole("button", { name: "Submit" });
+      const quantity = page.getByRole("textbox", { name: "quantity" }).nth(1);
+      await quantity.dblclick();
+      await quantity.pressSequentially("5000");
+      await quantity.press("Enter");
+      await expectError(quantity);
+      await expect(submitButton).toBeDisabled();
+
+      await quantity.press("ControlOrMeta+a");
+      await quantity.pressSequentially("500");
+      await quantity.press("Enter");
+
+      await expectNoError(quantity);
+      await expect(quantity).toHaveValue("500");
+      await expect(submitButton).toBeEnabled();
+    });
+
+    test("Escape after a server rejection restores the original value", async ({
+      page,
+    }) => {
+      const quantity = page.getByRole("textbox", { name: "quantity" }).nth(1);
+      await quantity.dblclick();
+      await quantity.pressSequentially("5000");
+      await quantity.press("Enter");
+      await expectError(quantity);
+
+      await quantity.press("Escape");
+
+      await expect(quantity).toHaveValue("12");
+      await expectNoError(quantity);
+      await expect(page.getByRole("button", { name: "Submit" })).toBeDisabled();
+    });
+
+    test("applies each server rule independently", async ({ page }) => {
+      const price = page.getByRole("textbox", { name: "price" }).nth(1);
+      await price.dblclick();
+      await price.press("ControlOrMeta+a");
+      await price.pressSequentially("0");
+      await price.press("Enter");
+
+      await expectError(price);
+      await expectErrorMessage(page, price, "price must be greater than zero");
+    });
+
+    test("adds the row once a server-rejected value is corrected", async ({
+      page,
+    }) => {
+      const { id, description, quantity, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "VAL-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(quantity, "5000");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+      await expect(getInsertedRows(page)).toHaveCount(0);
+
+      await commitValue(quantity, "72");
+      // The rejection is reported on the final column, which stays invalid
+      // until it is committed again: Enter to edit, Enter to commit.
+      await externalId.focus();
+      await externalId.press("Enter");
+      await externalId.press("Enter");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "quantity" }),
+      ).toHaveValue("72");
+    });
+
+    test("does not apply server rules to an optional column left blank", async ({
+      page,
+    }) => {
+      const { id, description, price, externalId } =
+        getInlineAddRowEditors(page);
+
+      await commitValue(id, "VAL-006");
+      await commitValue(description, "Foxtrot");
+      await commitValue(price, "607.5");
+      await commitValue(externalId, "1006");
+
+      const insertedRows = getInsertedRows(page);
+      await expect(insertedRows).toHaveCount(1);
+      await expect(
+        insertedRows.getByRole("textbox", { name: "quantity" }),
+      ).toHaveValue("");
+    });
   });
 });
 
@@ -448,9 +1262,7 @@ test.describe("Added row deletion reconciles edit counters", () => {
     await expect(insertedRow).toHaveCount(1);
     await expect(submitButton).toBeEnabled();
 
-    await insertedRow
-      .getByRole("button", { name: "Undo insert row" })
-      .click();
+    await insertedRow.getByRole("button", { name: "Undo insert row" }).click();
 
     await expect(insertedRow).toHaveCount(0);
     await expect(submitButton).toBeDisabled();
@@ -533,7 +1345,168 @@ test.describe("Editable table navigation", () => {
     await cell1.press("ArrowDown");
     await table.assertCellIsFocused(cell2);
     await cell2.press("ArrowRight");
-    await table.assertCellIsFocused(cell3, "combobox");
+    await table.assertCellIsFocused(cell3);
+  });
+
+  test("arrow keys move between dropdown cells, Enter moves focus into the dropdown and opens it", async ({
+    mount,
+    page,
+  }) => {
+    await mount("Table/Editing/EditableInstruments");
+    const table = new PwTable(page);
+    const editButton = page.getByRole("radio", { name: "Edit" });
+    await editButton.click();
+
+    // currency column, rendered with dropdown-cell
+    const bbgCell = table.locateCell(2, 1);
+    const currencyRow2 = table.locateCell(2, 2);
+    const currencyRow3 = table.locateCell(3, 2);
+    const currencyRow4 = table.locateCell(4, 2);
+    const dropdownRow3 = currencyRow3.getByRole("combobox");
+    const listbox = page.getByRole("listbox");
+
+    // Navigation focuses the cell, as it does for input cells
+    await bbgCell.click();
+    await bbgCell.press("ArrowRight");
+    await table.assertCellIsFocused(currencyRow2);
+
+    await currencyRow2.press("ArrowDown");
+    await table.assertCellIsFocused(currencyRow3);
+    await currencyRow3.press("ArrowDown");
+    await table.assertCellIsFocused(currencyRow4);
+    await currencyRow4.press("ArrowUp");
+    await table.assertCellIsFocused(currencyRow3);
+    await expect(listbox).not.toBeVisible();
+
+    // Enter moves focus into the dropdown and opens it
+    await currencyRow3.press("Enter");
+    await table.assertCellIsFocused(currencyRow3, "combobox");
+    await expect(listbox).toBeVisible();
+
+    // While open, arrow keys move between options
+    await dropdownRow3.press("ArrowDown");
+    await table.assertCellIsFocused(currencyRow3, "combobox");
+    await expect(listbox).toBeVisible();
+
+    // Escape closes the dropdown, which keeps focus, as an input cell does
+    await dropdownRow3.press("Escape");
+    await expect(listbox).not.toBeVisible();
+    await table.assertCellIsFocused(currencyRow3, "combobox");
+
+    // The focus outline stays while the pointer is over the dropdown
+    await dropdownRow3.hover();
+    await expect(dropdownRow3).toHaveCSS("outline-style", "solid");
+
+    // A focused, closed dropdown leaves arrow keys to table navigation
+    await dropdownRow3.press("ArrowDown");
+    await table.assertCellIsFocused(currencyRow4);
+    await expect(listbox).not.toBeVisible();
+  });
+
+  test("selecting a dropdown option with the keyboard commits and moves focus to the next row", async ({
+    browserName,
+    mount,
+    page,
+  }) => {
+    // Safari doesn't transfer focus on 'vuu-commit'
+    test.skip(browserName === "webkit");
+
+    await mount("Table/Editing/EditableInstruments");
+    const table = new PwTable(page);
+    const editButton = page.getByRole("radio", { name: "Edit" });
+    await editButton.click();
+
+    const bbgCell = table.locateCell(3, 1);
+    const currencyCell = table.locateCell(3, 2);
+    const nextCell = table.locateCell(4, 2);
+
+    await bbgCell.click();
+    await bbgCell.press("ArrowRight");
+    await table.assertCellIsFocused(currencyCell);
+    await currencyCell.press("Enter");
+    await expect(page.getByRole("listbox")).toBeVisible();
+    await currencyCell.getByRole("combobox").press("ArrowDown");
+    await currencyCell.getByRole("combobox").press("Enter");
+
+    await expect(page.getByRole("listbox")).not.toBeVisible();
+    await table.assertCellIsFocused(nextCell);
+  });
+
+  test("typing a character in a dropdown cell opens the dropdown at the first matching option", async ({
+    browserName,
+    mount,
+    page,
+  }) => {
+    // Safari doesn't transfer focus on 'vuu-commit'
+    test.skip(browserName === "webkit");
+
+    await mount("Table/Editing/EditableInstruments");
+    const table = new PwTable(page);
+    const editButton = page.getByRole("radio", { name: "Edit" });
+    await editButton.click();
+
+    const bbgCell = table.locateCell(3, 1);
+    const currencyCell = table.locateCell(3, 2);
+    const dropdown = currencyCell.getByRole("combobox");
+    const nextCell = table.locateCell(4, 2);
+    const listbox = page.getByRole("listbox");
+    const activeOption = listbox.locator(".saltOption-active");
+
+    await bbgCell.click();
+    await bbgCell.press("ArrowRight");
+    await table.assertCellIsFocused(currencyCell);
+
+    // The character moves focus into the Dropdown, as it does for an input cell
+    await currencyCell.press("s");
+    await table.assertCellIsFocused(currencyCell, "combobox");
+    await expect(listbox).toBeVisible();
+    await expect(activeOption).toHaveText("SEK");
+
+    // Typing on a focused, closed Dropdown opens it too
+    await dropdown.press("Escape");
+    await expect(listbox).not.toBeVisible();
+    // Salt joins keys typed within 500ms into one search ("sj")
+    await page.waitForTimeout(600);
+    await dropdown.press("j");
+    await expect(listbox).toBeVisible();
+    await expect(activeOption).toHaveText("JPY");
+
+    await dropdown.press("Enter");
+    await expect(listbox).not.toBeVisible();
+    await table.assertCellContent(currencyCell, "JPY", "combobox");
+    await table.assertCellIsFocused(nextCell);
+  });
+
+  test("typing a character in a focused dropdown cell, then Enter, commits the matching option", async ({
+    browserName,
+    mount,
+    page,
+  }) => {
+    // Safari doesn't transfer focus on 'vuu-commit'
+    test.skip(browserName === "webkit");
+
+    await mount("Table/Editing/EditableInstruments");
+    const table = new PwTable(page);
+    const editButton = page.getByRole("radio", { name: "Edit" });
+    await editButton.click();
+
+    const bbgCell = table.locateCell(3, 1);
+    const currencyCell = table.locateCell(3, 2);
+    const dropdown = currencyCell.getByRole("combobox");
+    const nextCell = table.locateCell(4, 2);
+    const listbox = page.getByRole("listbox");
+
+    await bbgCell.click();
+    await bbgCell.press("ArrowRight");
+    await table.assertCellIsFocused(currencyCell);
+
+    await currencyCell.press("s");
+    await expect(listbox.locator(".saltOption-active")).toHaveText("SEK");
+
+    await dropdown.press("Enter");
+    await expect(listbox).not.toBeVisible();
+    await table.assertCellContent(currencyCell, "SEK", "combobox");
+    await table.assertCellIsFocused(nextCell);
   });
 
   test("In edit mode, with cell navigation disabled, arrow key navigation traverses editable cells only", async ({
@@ -615,7 +1588,7 @@ test.describe("Editable table navigation", () => {
     await expect(page.getByRole("listbox")).not.toBeVisible();
     await table.assertCellContent(cell, originalValue, "combobox");
 
-    await table.assertCellIsFocused(nextCell, "combobox");
+    await table.assertCellIsFocused(nextCell);
   });
 
   test("clicking Escape in a cell in edit mode, before actual editing, exits edit mode, textbox retains focus", async ({
@@ -671,6 +1644,130 @@ test.describe("Editable table navigation", () => {
     await table.assertCellIsFocused(cell, "textbox");
     await table.assertCellIsEditing(cell);
     await expect(textbox).toHaveSelection(0, 0);
+  });
+});
+
+test.describe("editable-cell navigation style", () => {
+  test("arrow keys move only between editable cells", async ({
+    mount,
+    page,
+  }) => {
+    // description and isin are not editable
+    await mount("Table/TableEditing/EditableTable");
+    const table = new PwTable(page);
+
+    const bbg = await table.locateCell(2, "bbg");
+    const currency = await table.locateCell(2, "currency");
+    const exchange = await table.locateCell(2, "exchange");
+    const lotSize = await table.locateCell(2, "lotSize");
+    const lotSizeRow3 = await table.locateCell(3, "lotSize");
+
+    await bbg.click();
+    await bbg.press("ArrowRight");
+    await table.assertCellIsFocused(currency);
+    await currency.press("ArrowRight");
+    await table.assertCellIsFocused(exchange);
+    await exchange.press("ArrowRight");
+    await table.assertCellIsFocused(lotSize);
+    await lotSize.press("ArrowDown");
+    await table.assertCellIsFocused(lotSizeRow3);
+    await lotSizeRow3.press("ArrowUp");
+    await table.assertCellIsFocused(lotSize);
+    await lotSize.press("ArrowLeft");
+    await table.assertCellIsFocused(exchange);
+    await exchange.press("ArrowLeft");
+    await table.assertCellIsFocused(currency);
+  });
+
+  test("a clicked non-editable cell shows focus, arrow keys move to the next editable cell", async ({
+    mount,
+    page,
+  }) => {
+    await mount("Table/TableEditing/EditableTable");
+    const table = new PwTable(page);
+
+    const description = await table.locateCell(2, "description");
+    const exchange = await table.locateCell(2, "exchange");
+
+    await description.click();
+    await table.assertCellIsFocused(description);
+    await expect(description).toHaveCSS("outline-style", "solid");
+
+    await description.press("ArrowRight");
+    await table.assertCellIsFocused(exchange);
+  });
+});
+
+test.describe("Edit mode navigation with selection and inline add row", () => {
+  // Aria row 1 is the column headers, 2 the inline add row, data from 3.
+  // Aria col 1 is the selection checkbox, 2 bbg.
+  test.beforeEach(async ({ mount, page }) => {
+    await mount("Table/Editing/EditableInstrumentsAddEditDelete");
+    await page.getByRole("radio", { name: "Edit" }).click();
+    await expect(page.locator(".vuuInlineAddRow")).toBeVisible();
+  });
+
+  test("arrow keys move to the selection checkbox, Space selects the row", async ({
+    page,
+  }) => {
+    const table = new PwTable(page);
+    const bbgRow3 = table.locateCell(3, 2);
+    const bbgRow4 = table.locateCell(4, 2);
+    const checkboxRow4 = table.locateCell(4, 1).getByRole("checkbox");
+    const checkboxRow5 = table.locateCell(5, 1).getByRole("checkbox");
+
+    await bbgRow3.click();
+    await table.assertCellIsFocused(bbgRow3, "textbox");
+    await bbgRow3.press("ArrowDown");
+    await table.assertCellIsFocused(bbgRow4);
+
+    await bbgRow4.press("ArrowLeft");
+    await expect(checkboxRow4).toBeFocused();
+
+    await checkboxRow4.press(" ");
+    await expect(checkboxRow4).toBeChecked();
+    await expect(page.locator('[aria-rowindex="4"]')).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+
+    await checkboxRow4.press("ArrowDown");
+    await expect(checkboxRow5).toBeFocused();
+    await checkboxRow5.press("ArrowRight");
+    await table.assertCellIsFocused(table.locateCell(5, 2));
+  });
+
+  test("ArrowUp from the first row moves into the inline add row", async ({
+    page,
+  }) => {
+    const table = new PwTable(page);
+    const bbgAddRow = table.locateCell(2, 2);
+    const bbgRow3 = table.locateCell(3, 2);
+    const bbgRow4 = table.locateCell(4, 2);
+    const checkboxRow3 = table.locateCell(3, 1).getByRole("checkbox");
+
+    await bbgRow3.click();
+    await bbgRow3.press("ArrowDown");
+    await table.assertCellIsFocused(bbgRow4);
+    await bbgRow4.press("ArrowUp");
+    await table.assertCellIsFocused(bbgRow3);
+
+    await bbgRow3.press("ArrowUp");
+    await table.assertCellIsFocused(bbgAddRow);
+    await expect(bbgAddRow).toHaveAttribute("aria-colindex", "2");
+
+    // Nothing editable above the add row
+    await bbgAddRow.press("ArrowUp");
+    await table.assertCellIsFocused(bbgAddRow);
+
+    await bbgAddRow.press("ArrowDown");
+    await table.assertCellIsFocused(bbgRow3);
+
+    // The add row has no selection checkbox to move up to
+    await bbgRow3.press("ArrowLeft");
+    await expect(checkboxRow3).toBeFocused();
+    await checkboxRow3.press("ArrowUp");
+    await expect(checkboxRow3).toBeFocused();
   });
 });
 
@@ -1048,6 +2145,41 @@ test.describe("Edit conflicts", () => {
       );
       await expect(saveButton).toBeEnabled();
       await expect(cancelButton).toBeEnabled();
+    });
+
+    test("deleting a numeric value and pressing Enter shows error, keeps focus in cell, and disables Save", async ({
+      mount,
+      page,
+    }) => {
+      await mount("Table/Editing/EditableInstruments");
+      const table = new PwTable(page, '[data-testid="table-1"]');
+      await page.getByRole("radio", { name: "Edit" }).click();
+
+      const saveButton = page.getByRole("button", { name: "Save" });
+
+      // Commit a valid edit first so Save becomes enabled
+      const cell1 = table.locateCell(3, 6);
+      await cell1.dblclick();
+      await cell1.pressSequentially("123");
+      await cell1.press("Enter");
+      await expect(saveButton).toBeEnabled();
+
+      // Select numeric value in the next row, delete it, and press Enter
+      const cell2 = table.locateCell(4, 6);
+      const input = cell2.locator(".saltInput");
+      const textbox = cell2.getByRole("textbox");
+
+      await cell2.dblclick();
+      await table.assertCellIsFocused(cell2, "textbox");
+      await textbox.press("Backspace");
+      await textbox.press("Enter");
+
+      await expect(input).toContainClass("vuuTableInputCell-error");
+      await expect(input).toContainClass("vuuEditing");
+      await expect(textbox).toHaveAttribute("aria-invalid", "true");
+      await expect(cell2.locator(".vuuTableInputCell-icon")).toBeVisible();
+      await table.assertCellIsFocused(cell2, "textbox");
+      await expect(saveButton).toBeDisabled();
     });
   });
 });
@@ -1449,5 +2581,38 @@ test.describe("Session table editing (createSessionTable)", () => {
     await expect(
       table.row(3).getByRole("button", { name: "Undo" }),
     ).toBeVisible();
+  });
+});
+
+test.describe("Insert-only column", () => {
+  test("can be edited on a row added in this edit session", async ({
+    mount,
+    page,
+  }) => {
+    await mount("Table/Editing/TestTableEmptyInsertOnlyId");
+    await page.getByRole("radio", { name: "Edit" }).click();
+
+    const { id, description, quantity, price, externalId } =
+      getInlineAddRowEditors(page);
+    await commitValue(id, "TEST-006");
+    await commitValue(description, "Foxtrot");
+    await commitValue(quantity, "72");
+    await commitValue(price, "607.5");
+    await commitValue(externalId, "1006");
+
+    const insertedRows = getInsertedRows(page);
+    await expect(insertedRows).toHaveCount(1);
+    const insertedId = insertedRows.getByRole("textbox", {
+      name: "id",
+      exact: true,
+    });
+    await expect(insertedId).toHaveValue("TEST-006");
+    await expect(
+      insertedRows.locator('.vuuTableCell[data-field="id"]'),
+    ).toContainClass("vuuTableCell-editable");
+
+    await insertedId.fill("TEST-016");
+    await insertedId.press("Enter");
+    await expect(insertedId).toHaveValue("TEST-016");
   });
 });

@@ -4,7 +4,7 @@
     <parent>
         <groupId>org.finos.vuu</groupId>
         <artifactId>vuu-parent</artifactId>
-        <version>12.6.0-SNAPSHOT</version>
+        <version>14.3.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>vuu</artifactId>
@@ -29,7 +29,7 @@
         <dependency>
             <groupId>org.finos.vuu</groupId>
             <artifactId>toolbox</artifactId>
-            <version>12.6.0-SNAPSHOT</version>
+            <version>14.3.0-SNAPSHOT</version>
         </dependency>
 
         <dependency>
@@ -214,13 +214,6 @@
                 <configuration>
                     <sourceDir>src/main/scala</sourceDir>
                     <testSourceDir>src/test/scala</testSourceDir>
-                    <args>
-                        <arg>-deprecation</arg>
-                    </args>
-                    <jvmArgs>
-                        <jvmArg>-Xms64m</jvmArg>
-                        <jvmArg>-Xmx1024m</jvmArg>
-                    </jvmArgs>
                 </configuration>
             </plugin>
 
@@ -236,7 +229,6 @@
                         <configuration>
                             <sources>
                                 <source>target/generated-sources/antlr4</source>
-                                <source>src/main/scala</source>
                             </sources>
                         </configuration>
                     </execution>
@@ -292,27 +284,16 @@
 
             <plugin>
                 <groupId>org.codehaus.mojo</groupId>
-                <artifactId>exec-maven-plugin</artifactId>
+                <artifactId>license-maven-plugin</artifactId>
                 <executions>
                     <execution>
+                        <id>generate-third-party-file</id>
+                        <phase>generate-resources</phase>
                         <goals>
-                            <goal>exec</goal>
+                            <goal>add-third-party</goal>
                         </goals>
                     </execution>
                 </executions>
-                <configuration>
-                    <executable>java</executable>
-                    <arguments>
-                        <argument>-Xmx10G</argument>
-                        <argument>-classpath</argument>
-                        <classpath />
-                        <argument>-Dvuu.webroot=../vuu-ui/deployed_apps/app-vuu-example</argument>
-                        <argument>-Dvuu.keyPath=src/main/resources/certs/key.pem</argument>
-                        <argument>-Dvuu.certPath=src/main/resources/certs/cert.pem</argument>
-                        <argument>-Dlogback.configurationFile=logback-netty.xml</argument>
-                        <argument>org.finos.vuu.SimulMain</argument>
-                    </arguments>
-                </configuration>
             </plugin>
 
             <plugin>

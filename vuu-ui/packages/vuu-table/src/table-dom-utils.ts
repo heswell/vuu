@@ -58,11 +58,16 @@ export const getTableCell = (
   const cell = getTableCellElement(containerRef, cellPos);
 
   if (cellIsEditable(cell)) {
-    // Dropdown gets focus, Input does not
+    // Controls that don't use arrow keys (buttons, checkboxes) take focus
+    // directly. Controls that do (Input, Dropdown) leave focus on the cell
+    // until Enter moves it into the control.
     const focusableContent = cell.querySelector(
-      `button,input[type="checkbox"]`,
+      `button:not(.saltDropdown),input[type="checkbox"]`,
     ) as HTMLElement;
     return focusableContent || cell;
+  } else if (cellIsRowSelector(cell)) {
+    // Space on the checkbox itself toggles row selection
+    return cell.querySelector<HTMLElement>('input[type="checkbox"]') ?? cell;
   } else {
     return cell;
   }
@@ -89,12 +94,25 @@ export const getFocusedCell = (el: HTMLElement | Element | null) => {
 export const cellIsEditable = (cell: HTMLDivElement | null) =>
   cell?.classList.contains("vuuTableCell-editable");
 
+const cellIsRowSelector = (cell: HTMLDivElement | null) =>
+  cell?.querySelector(".vuuCheckboxRowSelector") != null;
+
 export const cellDropdownShowing = (cell: HTMLDivElement | null) => {
   if (cellIsEditable(cell)) {
     return cell?.querySelector('.saltDropdown[aria-expanded="true"]') !== null;
   }
   return false;
 };
+
+/**
+ * A closed Salt Dropdown calls preventDefault on ArrowUp/ArrowDown/Home/End
+ * (it would open its list). A cell Dropdown can be focused while closed, after
+ * a click or Escape. It only opens on Enter or click, so these keys belong to
+ * table navigation.
+ */
+export const isClosedCellDropdown = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  target.matches('.vuuTableCell-editable .saltDropdown[aria-expanded="false"]');
 
 const cellIsGroupCell = (cell: HTMLElement | null) =>
   cell?.classList.contains("vuuTableGroupCell");
@@ -112,6 +130,9 @@ const rowIsExpanded = (cell: HTMLElement) => {
 
 export const cellIsTextInput = (cell: HTMLElement) =>
   cell.querySelector(".vuuTableInputCell") !== null;
+
+export const getCellDropdown = (cell: HTMLElement) =>
+  cell.querySelector<HTMLButtonElement>(".saltDropdown");
 
 export const getRowElementByAriaIndex = (
   container: HTMLDivElement | EventTarget,
@@ -162,8 +183,8 @@ export function getNextCellPos(
     }
   } else if (key === "ArrowDown") {
     if (rowIdx === -1) {
-      return [1, colIdx];
-    } else if (rowIdx === maxRowIndex) {
+      return maxRowIndex >= 1 ? [1, colIdx] : [rowIdx, colIdx];
+    } else if (rowIdx >= maxRowIndex) {
       return [rowIdx, colIdx];
     } else {
       return [rowIdx + 1, colIdx];
@@ -184,6 +205,10 @@ export function getNextCellPos(
   return [rowIdx, colIdx];
 }
 
+/**
+ * The next cell, in the direction of the arrow key, that holds an editable
+ * value or a row selection checkbox.
+ */
 export const getNextEditableCellPos = (
   containerRef: RefObject<HTMLElement | null>,
   key: ArrowKey,
@@ -205,7 +230,7 @@ export const getNextEditableCellPos = (
     }
 
     const cell = getTableCellElement(containerRef, [nextRowIdx, nextColIdx]);
-    if (cellIsEditable(cell)) {
+    if (cellIsEditable(cell) || cellIsRowSelector(cell)) {
       return [nextRowIdx, nextColIdx];
     }
     // keep going

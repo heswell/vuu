@@ -1,10 +1,13 @@
 import {
-  TabListNext,
-  TabNext,
-  TabNextPanel,
-  TabNextTrigger,
-  TabsNext,
-} from "@salt-ds/lab";
+  TabBar,
+  TabList,
+  Tab,
+  TabPanel,
+  TabTrigger,
+  Tabs,
+} from "@salt-ds/core";
+import { useComponentCssInjection } from "@salt-ds/styles";
+import { useWindow } from "@salt-ds/window";
 import cx from "clsx";
 import type { HTMLAttributes, ReactNode } from "react";
 import { FilterContainerProps } from "../filter-container/FilterContainer";
@@ -13,6 +16,8 @@ import {
   SavedFilterPanel,
   SavedFilterPanelProps,
 } from "../saved-filters/SavedFilterPanel";
+
+import tabbedFilterContainerCss from "./TabbedFilterContainer.css";
 
 const classBase = "vuuTabbedFilterContainer";
 
@@ -43,19 +48,27 @@ export const TabbedFilterContainer = ({
   savedFilterLabel = "Saved",
   ...htmlAttributes
 }: TabbedFilterContainerProps) => {
+  const targetWindow = useWindow();
+  useComponentCssInjection({
+    testId: "vuu-tabbed-filter-container",
+    css: tabbedFilterContainerCss,
+    window: targetWindow,
+  });
 
   return (
     <div {...htmlAttributes} className={cx(classBase, className)}>
-      <TabsNext defaultValue="ad-hoc-filter">
-        <TabListNext appearance="transparent">
-          <TabNext value="ad-hoc-filter" key="ad-hoc-filter">
-            <TabNextTrigger>{filterTabLabel}</TabNextTrigger>
-          </TabNext>
-          <TabNext value="saved-filters" key="saved-filters">
-            <TabNextTrigger>{savedFilterLabel}</TabNextTrigger>
-          </TabNext>
-        </TabListNext>
-        <TabNextPanel value="ad-hoc-filter" key="ad-hoc-filter">
+      <Tabs defaultValue="ad-hoc-filter">
+        <TabBar>
+          <TabList appearance="transparent">
+            <Tab value="ad-hoc-filter" key="ad-hoc-filter">
+              <TabTrigger>{filterTabLabel}</TabTrigger>
+            </Tab>
+            <Tab value="saved-filters" key="saved-filters">
+              <TabTrigger>{savedFilterLabel}</TabTrigger>
+            </Tab>
+          </TabList>
+        </TabBar>
+        <TabPanel value="ad-hoc-filter" key="ad-hoc-filter">
           <FilterPanel
             filter={filter}
             filterProviderKey={filterProviderKey}
@@ -64,14 +77,14 @@ export const TabbedFilterContainer = ({
           >
             {children}
           </FilterPanel>
-        </TabNextPanel>
-        <TabNextPanel value="saved-filters" key="saved-filters">
+        </TabPanel>
+        <TabPanel value="saved-filters" key="saved-filters">
           <SavedFilterPanel
             {...SavedFilterPanelProps}
             filterProviderKey={filterProviderKey}
           />
-        </TabNextPanel>
-      </TabsNext>
+        </TabPanel>
+      </Tabs>
     </div>
   );
 };

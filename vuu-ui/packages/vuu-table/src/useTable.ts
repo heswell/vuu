@@ -1,7 +1,8 @@
-import { useEditSession } from '@vuu-ui/vuu-data-editing';
+import { useEditSession, useTableEditSession } from '@vuu-ui/vuu-data-editing';
 import type {
   DataSourceConfigChangeHandler,
   DataSourceSubscribedMessage,
+  TableSchema,
 } from "@vuu-ui/vuu-data-types";
 import type { VuuSortType } from "@vuu-ui/vuu-protocol-types";
 import {
@@ -33,6 +34,7 @@ import {
   getAriaRowIndex,
   getPinStateFromElement,
   isGroupColumn,
+  isDataValueEditable,
   isJsonGroup,
   isValidNumber,
   logUnhandledMessage,
@@ -46,6 +48,7 @@ import {
 import {
   type FocusEvent,
   type KeyboardEvent,
+  type MouseEvent,
   type MouseEventHandler,
   type RefObject,
   useCallback,
@@ -56,11 +59,13 @@ import {
 } from "react";
 import type { TableCellBlock } from "./cell-block/cellblock-utils";
 import { useCellBlockSelection } from "./cell-block/useCellBlockSelection";
+import { useRangeEditing } from "./cell-block/useRangeEditing";
+import { isSelectOperation, usePinnedRows } from "./pinned-rows/usePinnedRows";
 import { CellFocusState } from "./CellFocusState";
 import type { TableProps } from "./Table";
 import { updateTableConfig } from "./table-config";
 import { useDataSource } from "./table-data-source/useDataSource";
-import { getHeaderCell } from "./table-dom-utils";
+import { getHeaderCell, isClosedCellDropdown } from "./table-dom-utils";
 import { useCellEditing } from "./useCellEditing";
 import { type FocusCell, useCellFocus } from "./useCellFocus";
 import {
@@ -102,6 +107,7 @@ export interface TableHookProps
   extends MeasuredProps,
   Pick<
     TableProps,
+    | "allowCellBlockEditing"
     | "allowCellBlockSelection"
     | "allowDragDrop"
     | "allowSelectCheckboxRow"
@@ -116,12 +122,14 @@ export interface TableHookProps
     | "navigationStyle"
     | "onConfigChange"
     | "onDragStart"
+    | "onPinnedRowCountChange"
     | "onDrop"
     | "onHighlight"
     | "onSelect"
     | "onSelectCellBlock"
     | "onSelectionChange"
     | "onRowClick"
+    | "pinnedRows"
     | "renderBufferSize"
     | "revealSelected"
     | "scrollingApiRef"
@@ -142,8 +150,12 @@ const NULL_DRAG_DROP = {
 };
 const useNullDragDrop = () => NULL_DRAG_DROP;
 
+const isWithinPinnedRows = (target: EventTarget | null) =>
+  target instanceof Element && target.closest(".vuuTable-pinnedRows") !== null;
+
 export const useTable = ({
-  allowCellBlockSelection,
+  allowCellBlockEditing = false,
+  allowCellBlockSelection = allowCellBlockEditing,
   allowSelectCheckboxRow,
   allowDragDrop = false,
   autoSelectFirstRow,
@@ -161,10 +173,12 @@ export const useTable = ({
   onDragStart,
   onDrop,
   onHighlight,
+  onPinnedRowCountChange,
   onRowClick: onRowClickProp,
   onSelect,
   onSelectCellBlock,
   onSelectionChange,
+  pinnedRows,
   renderBufferSize = 0,
   revealSelected,
   rowHeight,
@@ -192,9 +206,49 @@ export const useTable = ({
   // Needed to avoid circular dependency between useTableScroll and useCellFocus
   const focusCellRef = useRef<FocusCell>(undefined);
 
-  const [headerState, setHeaderState] = useState<HeaderState>(
+  const [columnHeaderState, setHeaderState] = useState<HeaderState>(
     showColumnHeaders ? nullHeaderState : zeroHeaderState,
   );
+
+  const [subscribedTableSchema, setSubscribedTableSchema] =
+    useState<TableSchema>();
+  const tableSchemaForPinnedRows =
+    dataSource.tableSchema ?? subscribedTableSchema;
+
+  const {
+    height: pinnedRowsHeight,
+    pinnedRows: pinnedRowsModel,
+    rowCount: pinnedRowCount,
+    scrollPinnedRowIntoView,
+  } = usePinnedRows({
+    columnHeaderCount: Math.max(0, columnHeaderState.count),
+    containerRef,
+    dataSource,
+    onPinnedRowCountChange,
+    onRowClick: onRowClickProp,
+    onSelectionChange,
+    pinnedRows,
+    rowHeight,
+    tableSchema: tableSchemaForPinnedRows,
+  });
+  const pinnedDataSource = pinnedRowsModel?.dataSource;
+
+  /**
+   * Pinned rows sit between the column headers and the body. For the
+   * purposes of layout, scrolling and aria row indices, they are treated
+   * as part of the header.
+   */
+  const headerState = useMemo<HeaderState>(
+    () =>
+      columnHeaderState.height === -1
+        ? columnHeaderState
+        : {
+            height: columnHeaderState.height + pinnedRowsHeight,
+            count: columnHeaderState.count + pinnedRowCount,
+          },
+    [columnHeaderState, pinnedRowCount, pinnedRowsHeight],
+  );
+
 
   const [rowCount, setRowCount] = useState<number>(Math.min(dataSource.size, dataSource.maxRangeEnd ?? Number.MAX_SAFE_INTEGER));
   if (dataSource === undefined) {
@@ -269,19 +323,31 @@ export const useTable = ({
     ],
   );
 
+  /**
+   * There is a single selection across body and pinned rows. Selecting a
+   * row in one area clears the selection in the other.
+   */
   const handleSelectionChange: SelectionChangeHandler =
     useCallback<SelectionChangeHandler>(
       (selectRequest) => {
+        if (
+          pinnedDataSource &&
+          isSelectOperation(selectRequest) &&
+          pinnedDataSource.selectedRowsCount > 0
+        ) {
+          pinnedDataSource.select?.({ type: "DESELECT_ALL" });
+          onSelectionChange?.({ type: "DESELECT_ALL" }, "pinned");
+        }
         dataSource.select?.(selectRequest);
-        onSelectionChange?.(selectRequest);
+        onSelectionChange?.(selectRequest, "body");
       },
-      [dataSource, onSelectionChange],
+      [dataSource, onSelectionChange, pinnedDataSource],
     );
 
   const handleSelect = useCallback<TableRowSelectHandlerInternal>(
     (dataRow) => {
       if (onSelect) {
-        onSelect(dataRow);
+        onSelect(dataRow, "body");
       }
     },
     [onSelect],
@@ -290,6 +356,7 @@ export const useTable = ({
   const onSubscribed = useCallback(
     ({ tableSchema }: DataSourceSubscribedMessage) => {
       if (tableSchema) {
+        setSubscribedTableSchema(tableSchema);
         dispatchTableModelAction({
           type: "setTableSchema",
           tableSchema,
@@ -339,6 +406,8 @@ export const useTable = ({
     cellFocusStateRef,
     columns,
     getRowAtPosition,
+    headerCount: headerState.count,
+    scrollPinnedRowIntoView,
     rowCount,
     rowHeight,
     scrollingApiRef,
@@ -655,6 +724,13 @@ export const useTable = ({
   focusCellRef.current = focusCell;
 
   const columnCount = columns.filter((c) => c.hidden !== true).length;
+  const hasEditableColumns = useMemo(
+    () =>
+      columns.some(
+        (c) => c.hidden !== true && isDataValueEditable(c, "update"),
+      ),
+    [columns],
+  );
 
   const {
     highlightedIndexRef,
@@ -667,12 +743,15 @@ export const useTable = ({
     columnCount,
     containerRef,
     disableFocus,
-    editSessionInProgress: editSession?.inEditMode,
+    editableCellsOnly:
+      editSession?.inEditMode === true ||
+      (navigationStyle === "editable-cell" && hasEditableColumns),
     focusCell,
     focusCellWhenRendered,
     headerCount: headerState.count,
     highlightedIndex: highlightedIndexProp,
     navigationStyle,
+    pinnedRowCount,
     requestScroll,
     rowCount,
     onHighlight,
@@ -702,13 +781,23 @@ export const useTable = ({
     [editingFocus, navigationFocus],
   );
 
-  const onContextMenu = useTableContextMenu({
+  const bodyContextMenu = useTableContextMenu({
     columns,
     dataRows,
     dataSource,
     getSelectedRows,
     headerCount: headerState.count,
   });
+
+  // pinned rows handle their own context menu
+  const onContextMenu = useCallback(
+    (evt: MouseEvent<HTMLElement>) => {
+      if (!isWithinPinnedRows(evt.target)) {
+        bodyContextMenu?.(evt);
+      }
+    },
+    [bodyContextMenu],
+  );
 
   const onMoveGroupColumn = useCallback(
     (columns: ColumnDescriptor[]) => {
@@ -759,17 +848,55 @@ export const useTable = ({
     [handleSelectionChange, onSelectCellBlock],
   );
 
+  const { editRange, isRangeEditable } = useRangeEditing({
+    columns,
+    dataRowsRef,
+    headerCount: headerState.count,
+    keyColumn: tableSchemaForPinnedRows?.key,
+  });
+
   const {
     onMouseDown: cellBlockHookMouseDown,
     cellBlock,
     onKeyDown: cellBlockSelectionKeyDown,
   } = useCellBlockSelection({
     allowCellBlockSelection,
+    canEditCellBlock: allowCellBlockEditing ? isRangeEditable : undefined,
     columnCount,
     containerRef,
+    onEditCellBlock: editRange,
     onSelectCellBlock: handleSelectCellBlock,
     rowCount,
   });
+
+  const tableEditSession = useTableEditSession();
+
+  /**
+   * Ctrl+Z (Cmd+Z on a Mac) undoes the latest change, unless an input has
+   * focus that is being edited, or isn't a table cell's.
+   */
+  const editingShortcutKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLElement>) => {
+      const target = e.target as HTMLElement;
+      const isInput = target.matches("input");
+      // the inline add row is a draft, not a row of data
+      const isIdleInputCell =
+        isInput &&
+        target.closest(".vuuTableInputCell:not(.vuuEditing)") !== null &&
+        target.closest(".vuuInlineAddRow") === null;
+      if (
+        e.key.toLowerCase() === "z" &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        (!isInput || isIdleInputCell) &&
+        tableEditSession?.undoLastChange
+      ) {
+        e.preventDefault();
+        tableEditSession.undoLastChange();
+      }
+    },
+    [tableEditSession],
+  );
 
   const handleRowClick = useCallback<TableRowClickHandlerInternal>(
     (evt, dataRow, rangeSelect, keepExistingSelection) => {
@@ -779,7 +906,7 @@ export const useTable = ({
         rangeSelect,
         keepExistingSelection,
       );
-      onRowClickProp?.(evt, dataRow);
+      onRowClickProp?.(evt, dataRow, "body");
     },
     [onRowClickProp, selectionHookOnRowClick],
   );
@@ -789,8 +916,11 @@ export const useTable = ({
       // console.log(`[useTable] handleKeyDown, delegates to ...`);
 
       cellBlockSelectionKeyDown?.(e);
-      if (!e.defaultPrevented) {
+      if (!e.defaultPrevented || isClosedCellDropdown(e.target)) {
         navigationKeyDown(e);
+      }
+      if (!e.defaultPrevented) {
+        editingShortcutKeyDown(e);
       }
       if (!e.defaultPrevented) {
         editingKeyDown(e);
@@ -803,6 +933,7 @@ export const useTable = ({
       cellBlockSelectionKeyDown,
       navigationKeyDown,
       editingKeyDown,
+      editingShortcutKeyDown,
       selectionHookKeyDown,
     ],
   );
@@ -899,6 +1030,10 @@ export const useTable = ({
 
   const handleMouseDown = useCallback<MouseEventHandler>(
     (evt) => {
+      // Pinned rows do not support row drag drop or cell block selection
+      if (isWithinPinnedRows(evt.target)) {
+        return;
+      }
       rowDragMouseDown?.(evt);
       if (!evt.isPropagationStopped()) {
         cellBlockHookMouseDown?.(evt);
@@ -913,16 +1048,18 @@ export const useTable = ({
   return {
     ...containerProps,
     allRowsSelected,
-    "aria-rowcount": dataSource.size,
+    "aria-rowcount": Math.max(0, headerState.count) + dataSource.size,
     cellBlock,
     columns,
     dataRows,
     draggableRow,
     editSessionInProgress: editSession?.inEditMode,
     focusCellPlaceholderKeyDown,
+    hasEditableColumns,
     focusCellPlaceholderRef,
     getRowOffset,
     handleColumnAction,
+    columnHeaderState,
     headerState,
     headings,
     highlightedIndex: highlightedIndexRef.current,
@@ -940,6 +1077,7 @@ export const useTable = ({
     onRemoveGroupColumn,
     onRowClick: handleRowClick,
     onSortColumn: handleSort,
+    pinnedRows: pinnedRowsModel,
     onResizeColumn,
     onToggleGroup,
     rowClassNameGenerator,

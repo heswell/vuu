@@ -23,9 +23,11 @@ vi.mock("../src/ConnectionManager", () => ({
     serverAPI: new Promise<ServerAPI>((resolve) => {
       // @ts-expect-error
       resolve({
+        destroy: vi.fn(),
         rpcCall: vi.fn(),
         send: vi.fn(),
         subscribe: vi.fn(),
+        unsubscribe: vi.fn(),
       });
     }),
   },
@@ -106,7 +108,7 @@ describe("VuuDataSource", () => {
         table: { module: "SIMUL", table: "instruments" },
       });
 
-      expect(dataSource.columns).toEqual(columns);
+      expect(dataSource.columns).toEqual(["col1", "col2", "ccy"]);
       expect(dataSource.filter).toEqual(filterSpec);
       expect(dataSource.sort).toEqual(sort);
     });
@@ -170,7 +172,7 @@ describe("VuuDataSource", () => {
         {
           aggregations,
           bufferSize: 200,
-          columns,
+          columns: ["test", "ccy"],
           filterSpec: {
             ...filterSpec,
             filterStruct: {
@@ -232,7 +234,7 @@ describe("VuuDataSource", () => {
         {
           aggregations,
           bufferSize: 100,
-          columns: columns2,
+          columns: ["test", "ccy"],
           filterSpec: {
             ...filter2,
             filterStruct: {
@@ -285,6 +287,97 @@ describe("VuuDataSource", () => {
         expect.any(Function),
       );
     });
+  });
+
+  describe("suspend while subscribing", () => {
+    const subscribed = {
+      type: "subscribed",
+      tableSchema: { columns: [], key: "id", table },
+    } as unknown as Parameters<VuuDataSource["handleMessageFromServer"]>[0];
+
+    it("defers the suspend until subscribed", async () => {
+      const dataSource = new VuuDataSource({ table, viewport: "vp-1" });
+      const callback = vi.fn();
+      const subscribing = dataSource.subscribe({}, callback);
+      dataSource.suspend(true, 1000);
+      await subscribing;
+
+      const serverAPI = await ConnectionManager.serverAPI;
+      expect(dataSource.status).toEqual("subscribing");
+      expect(serverAPI.send).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "suspend" }),
+      );
+
+      dataSource.handleMessageFromServer(subscribed);
+
+      expect(callback).toHaveBeenCalledWith(subscribed);
+      expect(dataSource.status).toEqual("suspended");
+      expect(serverAPI.send).toHaveBeenCalledWith({
+        escalateDelay: 1000,
+        escalateToDisable: true,
+        type: "suspend",
+        viewport: "vp-1",
+      });
+    });
+
+    it("cancels the deferred suspend when resumed before subscribed", async () => {
+      const dataSource = new VuuDataSource({ table, viewport: "vp-1" });
+      const subscribing = dataSource.subscribe({}, vi.fn());
+      dataSource.suspend();
+      const callback = vi.fn();
+      dataSource.resume(callback);
+      await subscribing;
+
+      dataSource.handleMessageFromServer(subscribed);
+
+      const serverAPI = await ConnectionManager.serverAPI;
+      expect(callback).toHaveBeenCalledWith(subscribed);
+      expect(dataSource.status).toEqual("subscribed");
+      expect(serverAPI.send).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "suspend" }),
+      );
+      expect(serverAPI.send).not.toHaveBeenCalledWith(
+        expect.objectContaining({ type: "resume" }),
+      );
+    });
+  });
+
+  describe("rpcRequest before subscribed", () => {
+    it.each(["before subscribe", "while subscribing"])(
+      "made %s, is sent once subscribed",
+      async (when) => {
+        const dataSource = new VuuDataSource({ table, viewport: "vp-1" });
+        const response = { type: "SUCCESS_RESULT", data: undefined };
+        const serverAPI = await ConnectionManager.serverAPI;
+        vi.mocked(serverAPI.rpcCall).mockResolvedValue(response);
+
+        const subscribe = () => dataSource.subscribe({}, vi.fn());
+        const subscribing =
+          when === "while subscribing" ? subscribe() : undefined;
+        const request = dataSource.rpcRequest({
+          params: {},
+          rpcName: "createSessionTable",
+          type: "RPC_REQUEST",
+        });
+        await (subscribing ?? subscribe());
+        expect(serverAPI.rpcCall).not.toHaveBeenCalled();
+
+        dataSource.handleMessageFromServer({
+          type: "subscribed",
+          tableSchema: { columns: [], key: "id", table },
+        } as unknown as Parameters<
+          VuuDataSource["handleMessageFromServer"]
+        >[0]);
+
+        expect(await request).toEqual(response);
+        expect(serverAPI.rpcCall).toHaveBeenCalledWith({
+          context: { type: "VIEWPORT_CONTEXT", viewPortId: "vp-1" },
+          params: {},
+          rpcName: "createSessionTable",
+          type: "RPC_REQUEST",
+        });
+      },
+    );
   });
 
   describe("prop setters", () => {
@@ -358,7 +451,7 @@ describe("VuuDataSource", () => {
         type: "config",
         config: {
           aggregations: [],
-          columns: [],
+          columns: ["exchange"],
           filterSpec: {
             filter: 'exchange="SETS"',
             filterStruct: {
@@ -386,7 +479,7 @@ describe("VuuDataSource", () => {
         type: "config",
         config: {
           aggregations: [],
-          columns: [],
+          columns: ["exchange"],
           filterSpec: {
             filter: 'exchange="SETS"',
             filterStruct: {
@@ -494,7 +587,7 @@ describe("VuuDataSource", () => {
         type: "config",
         config: {
           aggregations: [],
-          columns: [],
+          columns: ["ccy"],
           filterSpec: {
             filter: 'ccy = "EUR"',
             filterStruct: {
@@ -530,7 +623,7 @@ describe("VuuDataSource", () => {
         type: "config",
         config: {
           aggregations: [],
-          columns: [],
+          columns: ["ccy", "exchange"],
           filterSpec: {
             filter: 'exchange starts "X" and ccy = "EUR"',
             filterStruct: {
@@ -568,7 +661,7 @@ describe("VuuDataSource", () => {
         type: "config",
         config: {
           aggregations: [],
-          columns: [],
+          columns: ["ccy"],
           filterSpec: {
             filter: 'ccy = "GBP"',
             filterStruct: { column: "ccy", op: "=", value: "GBP" },
@@ -776,6 +869,142 @@ describe("VuuDataSource", () => {
       expect(dataSource.config.columns).toEqual(["col1", "col3", "col4"]);
     });
   });
+
+  describe("filter columns", () => {
+    const callback = () => undefined;
+    const subscribedColumns = async () => {
+      const serverAPI = await ConnectionManager.serverAPI;
+      const [[{ columns }]] = (
+        serverAPI.subscribe as unknown as {
+          mock: { calls: [[{ columns: string[] }]] };
+        }
+      ).mock.calls.slice(-1) as [[{ columns: string[] }]];
+      return columns;
+    };
+
+    it("subscribes to columns referenced by the filter but not requested", async () => {
+      const dataSource = new VuuDataSource({
+        columns: ["ric", "description"],
+        filterSpec: { filter: 'marketCap > 30000000000 and ccy = "EUR"' },
+        table,
+      });
+      await dataSource.subscribe({}, callback);
+      expect(await subscribedColumns()).toEqual([
+        "ric",
+        "description",
+        "marketCap",
+        "ccy",
+      ]);
+    });
+
+    it("does not repeat filter columns that are requested", async () => {
+      const dataSource = new VuuDataSource({
+        columns: ["ric", "ccy"],
+        filterSpec: { filter: 'ccy = "EUR"' },
+        table,
+      });
+      await dataSource.subscribe({}, callback);
+      expect(await subscribedColumns()).toEqual(["ric", "ccy"]);
+    });
+
+    it("subscribes to filter and base filter columns passed to subscribe", async () => {
+      const dataSource = new VuuDataSource({ columns: ["ric"], table });
+      await dataSource.subscribe(
+        {
+          baseFilterSpec: { filter: 'exchange = "XLON"' },
+          filterSpec: { filter: "price > 100" },
+        },
+        callback,
+      );
+      expect(await subscribedColumns()).toEqual(["ric", "exchange", "price"]);
+    });
+
+    it("adds a filter column when filter is set, removes it when filter is cleared", async () => {
+      const dataSource = new VuuDataSource({
+        columns: ["ric", "description"],
+        table,
+        viewport: "vp1",
+      });
+      await dataSource.subscribe({}, callback);
+      const serverAPI = await ConnectionManager.serverAPI;
+      const { send } = serverAPI;
+      send["mockClear"]();
+
+      dataSource.setFilter({ column: "marketCap", op: ">", value: 30e9 });
+      expect(dataSource.columns).toEqual(["ric", "description", "marketCap"]);
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "config",
+          config: expect.objectContaining({
+            columns: ["ric", "description", "marketCap"],
+            filterSpec: expect.objectContaining({
+              filter: "marketCap > 30000000000",
+            }),
+          }),
+        }),
+      );
+
+      dataSource.setFilter({ column: "pe", op: "<", value: 20 });
+      expect(dataSource.columns).toEqual(["ric", "description", "pe"]);
+
+      dataSource.clearFilter();
+      expect(dataSource.columns).toEqual(["ric", "description"]);
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "config",
+          config: expect.objectContaining({
+            columns: ["ric", "description"],
+          }),
+        }),
+      );
+    });
+
+    it("keeps a filter column subscribed when requested, after filter is cleared", async () => {
+      const dataSource = new VuuDataSource({
+        columns: ["ric"],
+        filterSpec: { filter: "marketCap > 1000" },
+        table,
+      });
+      expect(dataSource.columns).toEqual(["ric", "marketCap"]);
+      // e.g. switching to a column set that shows the filter column
+      dataSource.columns = ["ric", "marketCap", "pe"];
+      dataSource.clearFilter();
+      expect(dataSource.columns).toEqual(["ric", "marketCap", "pe"]);
+    });
+
+    it("keeps filter columns subscribed when requested columns change", async () => {
+      const dataSource = new VuuDataSource({
+        columns: ["ric", "description"],
+        filterSpec: { filter: "marketCap > 1000" },
+        table,
+      });
+      dataSource.columns = ["ric"];
+      expect(dataSource.columns).toEqual(["ric", "marketCap"]);
+      // removing the filter column itself, as a column picker would
+      dataSource.columns = dataSource.columns.filter(
+        (name) => name !== "marketCap",
+      );
+      expect(dataSource.columns).toEqual(["ric", "marketCap"]);
+    });
+
+    it("does not drop autosubscribe columns when a filter column is removed", async () => {
+      const dataSource = new VuuDataSource({
+        autosubscribeColumns: ["ccy"],
+        columns: ["ric"],
+        filterSpec: { filter: 'ccy = "EUR" and price > 10' },
+        table,
+      });
+      expect(dataSource.columns).toEqual(["ric", "ccy", "price"]);
+      dataSource.clearFilter();
+      expect(dataSource.columns).toEqual(["ric", "ccy"]);
+    });
+
+    it("includes filter columns in config columns", async () => {
+      const dataSource = new VuuDataSource({ columns: ["ric"], table });
+      dataSource.filter = { filter: "price > 10" };
+      expect(dataSource.config.columns).toEqual(["ric", "price"]);
+    });
+  });
 });
 
 describe("VuuDataSource createSessionDataSource session config", () => {
@@ -790,6 +1019,10 @@ describe("VuuDataSource createSessionDataSource session config", () => {
   ) => {
     const dataSource = new VuuDataSource(props);
     await dataSource.subscribe({}, () => undefined);
+    dataSource.handleMessageFromServer({
+      type: "subscribed",
+      tableSchema: { columns: [], key: "id", table: props.table },
+    } as unknown as Parameters<VuuDataSource["handleMessageFromServer"]>[0]);
     return dataSource;
   };
 
@@ -837,6 +1070,80 @@ describe("VuuDataSource createSessionDataSource session config", () => {
     expect(session?.columns).toEqual(["bbg", "currency", "description", "ric"]);
   });
 
+  describe("createSessionTable rpc params", () => {
+    const lastRpcParams = async () => {
+      const { rpcCall } = await ConnectionManager.serverAPI;
+      return (vi.mocked(rpcCall).mock.lastCall?.[0] as any)?.params;
+    };
+
+    it("sends only copyOption and sessionType when no blueprint params are set", async () => {
+      const { rpcCall } = await ConnectionManager.serverAPI;
+      vi.mocked(rpcCall).mockResolvedValueOnce(sessionTableResponse as any);
+      const dataSource = await subscribedDataSource({
+        table,
+        session: { columns: ["ric"] },
+      });
+
+      await dataSource.createSessionDataSource("All", "export");
+
+      expect(await lastRpcParams()).toEqual({
+        copyOption: "All",
+        sessionType: "export",
+      });
+    });
+
+    it("sends sessionTableName and columnsToCopy (joined) from a call-time override", async () => {
+      const { rpcCall } = await ConnectionManager.serverAPI;
+      vi.mocked(rpcCall).mockResolvedValueOnce(sessionTableResponse as any);
+      const dataSource = await subscribedDataSource({ table });
+
+      await dataSource.createSessionDataSource("Empty", "import", {
+        sessionTableName: "import-instruments-basic",
+        columnsToCopy: ["ric", "isin", "currency"],
+      });
+
+      expect(await lastRpcParams()).toEqual({
+        copyOption: "Empty",
+        sessionType: "import",
+        sessionTableName: "import-instruments-basic",
+        columnsToCopy: "ric,isin,currency",
+      });
+    });
+
+    it('sends columnsToCopy "*" unchanged', async () => {
+      const { rpcCall } = await ConnectionManager.serverAPI;
+      vi.mocked(rpcCall).mockResolvedValueOnce(sessionTableResponse as any);
+      const dataSource = await subscribedDataSource({ table });
+
+      await dataSource.createSessionDataSource("All", "edit", {
+        columnsToCopy: "*",
+      });
+
+      expect(await lastRpcParams()).toEqual({
+        copyOption: "All",
+        sessionType: "edit",
+        columnsToCopy: "*",
+      });
+    });
+
+    it("falls back to the datasource's session config for blueprint params", async () => {
+      const { rpcCall } = await ConnectionManager.serverAPI;
+      vi.mocked(rpcCall).mockResolvedValueOnce(sessionTableResponse as any);
+      const dataSource = await subscribedDataSource({
+        table,
+        session: { sessionTableName: "edit-instruments-lite" },
+      });
+
+      await dataSource.createSessionDataSource("Selected");
+
+      expect(await lastRpcParams()).toEqual({
+        copyOption: "Selected",
+        sessionType: "edit",
+        sessionTableName: "edit-instruments-lite",
+      });
+    });
+  });
+
   it("stores the source datasource on created session datasources", async () => {
     const { rpcCall } = await ConnectionManager.serverAPI;
     vi.mocked(rpcCall).mockResolvedValueOnce(sessionTableResponse as any);
@@ -866,5 +1173,44 @@ describe("VuuDataSource createSessionDataSource session config", () => {
       dataSource.createSessionDataSource("All", "export"),
     ).rejects.toThrow(/does not match expected edit table module/);
   });
-});
 
+  it("unsubscribes a session datasource when subscribe-failed is received from the server, but leaves permanent datasources subscribed", async () => {
+    const { rpcCall } = await ConnectionManager.serverAPI;
+    vi.mocked(rpcCall).mockResolvedValueOnce(sessionTableResponse as any);
+    const dataSource = await subscribedDataSource({
+      table,
+      viewport: "vp-source",
+    });
+    const session = await dataSource.createSessionDataSource("All", "edit");
+    const sessionCallback = vi.fn();
+    await session?.subscribe({}, sessionCallback);
+
+    const onSessionUnsubscribed = vi.fn(() => session?.status);
+    session?.on("unsubscribed", onSessionUnsubscribed);
+
+    session?.handleMessageFromServer({
+      clientViewportId: "session-xyz",
+      type: "subscribe-failed",
+      msg: "no such session table",
+    });
+
+    expect(sessionCallback).toHaveBeenCalledWith({
+      clientViewportId: "session-xyz",
+      type: "subscribe-failed",
+      msg: "no such session table",
+    });
+    expect(session?.status).toBe("unsubscribed");
+    expect(onSessionUnsubscribed).toHaveBeenCalledWith("session-xyz");
+    expect(onSessionUnsubscribed).toHaveReturnedWith("unsubscribed");
+
+    const onSourceUnsubscribed = vi.fn();
+    dataSource.on("unsubscribed", onSourceUnsubscribed);
+    dataSource.handleMessageFromServer({
+      clientViewportId: "vp-source",
+      type: "subscribe-failed",
+      msg: "transient error",
+    });
+    expect(dataSource.status).not.toBe("unsubscribed");
+    expect(onSourceUnsubscribed).not.toHaveBeenCalled();
+  });
+});

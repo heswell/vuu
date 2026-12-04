@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { expectPromiseRejectsWithError } from "./utils";
 import htmlToImage from "html-to-image";
 
-const node = document.createElement("div");
+// toPng is mocked, so the node is never read.
+const node = {} as HTMLElement;
 
 describe("takeScreenshot", () => {
   it("returns a string when toPng() promise is resolved", async () => {
@@ -19,7 +20,7 @@ describe("takeScreenshot", () => {
   it("rejects with error message when toPng() promise is rejected", async () => {
     htmlToImage.toPng = vi.fn().mockRejectedValue({});
 
-    expectPromiseRejectsWithError(
+    await expectPromiseRejectsWithError(
       () => takeScreenshot(node),
       "Error taking screenshot"
     );
@@ -28,7 +29,7 @@ describe("takeScreenshot", () => {
   it("rejects with error message when toPng() resolves with falsey value", async () => {
     htmlToImage.toPng = vi.fn().mockResolvedValue(undefined);
 
-    expectPromiseRejectsWithError(
+    await expectPromiseRejectsWithError(
       () => takeScreenshot(node),
       "No Screenshot available"
     );

@@ -28,6 +28,7 @@ import {
   EditButtons,
   type EditMode,
   UNDO_CELL_RENDERER,
+  useCanUndo,
   useEditableTable,
 } from "@vuu-ui/vuu-data-editing";
 import {
@@ -77,11 +78,11 @@ const INSTRUMENTS = { module: "SIMUL", table: "instruments" };
 const schema = getSchema("instruments");
 
 const InstrumentColumns: ColumnDescriptor[] = [
-  { name: "bbg", serverDataType: "string", width: 90 },
+  { name: "bbg", serverDataType: "string", unique: true, width: 90 },
   { name: "currency", serverDataType: "string", width: 80 },
   { name: "description", serverDataType: "string", width: 150 },
   { name: "exchange", serverDataType: "string", width: 120 },
-  { name: "isin", serverDataType: "string", width: 100 },
+  { name: "isin", serverDataType: "string", unique: true, width: 100 },
   { name: "lotSize", serverDataType: "int", width: 80 },
   { name: "ric", serverDataType: "string", width: 75 },
   { name: "vuuCreatedTimestamp", serverDataType: "epochtimestamp", width: 160 },
@@ -367,9 +368,13 @@ export const EditableInstrumentsWithInlineAddRow = () => (
 );
 
 const EditableInstrumentsTemplate = ({
+  allowCellBlockEditing,
+  allowCellBlockSelection,
   copyOption,
   showInlineAddRow = false,
 }: {
+  allowCellBlockEditing?: boolean;
+  allowCellBlockSelection?: boolean;
   copyOption?: CopyOption;
   showInlineAddRow?: boolean;
 }) => {
@@ -411,6 +416,8 @@ const EditableInstrumentsTemplate = ({
     onSave: exitEditMode,
   });
 
+  const canUndo = useCanUndo(editSession);
+
   const onToggleEditMode = useCallback(
     (e: SyntheticEvent<HTMLButtonElement>) => {
       setEditMode((e.target as HTMLButtonElement).value as EditMode);
@@ -436,7 +443,10 @@ const EditableInstrumentsTemplate = ({
                 col.name === "vuuUpdatedTimestamp" ||
                 col.name === "vuuMsg"
                 ? col
-                : { ...col, editable: true },
+                : col.name === "ric"
+                  ? // the key: entered for a new row, never changed
+                    { ...col, editable: { insert: true, update: false } }
+                  : { ...col, editable: true },
             ).concat(
               {
                 name: "vuuAction",
@@ -462,10 +472,20 @@ const EditableInstrumentsTemplate = ({
           <ToggleButton value="view">View</ToggleButton>
           <ToggleButton value="edit">Edit</ToggleButton>
         </ToggleButtonGroup>
+        {allowCellBlockEditing && isEditSessionReady ? (
+          <Button
+            disabled={!canUndo}
+            onClick={() => editSession.undoLastChange()}
+          >
+            Undo
+          </Button>
+        ) : null}
       </Toolbar>
       <div style={{ flex: "1 1 auto" }}>
         <DataEditingProvider editSession={editSession}>
           <Table
+            allowCellBlockEditing={allowCellBlockEditing}
+            allowCellBlockSelection={allowCellBlockSelection}
             config={config}
             data-viewport={dataSource.viewport}
             dataSource={dataSource}
@@ -509,6 +529,43 @@ export const EditableInstrumentsInlineEdit = () => (
   </LocalDataSourceProvider>
 );
 
+/**
+ * Select a block of cells by dragging, or with Shift and the arrow keys. In
+ * Edit mode, type a value and press Enter to set every editable cell of the
+ * block, as one change. Undo, or Ctrl+Z (Cmd+Z on a Mac), reverts the latest
+ * change.
+ *
+ * tags=data-consumer
+ */
+export const EditableInstrumentsCellBlockEditing = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableInstrumentsTemplate allowCellBlockEditing copyOption="All" />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+/**
+ * Cells can be selected as a block, to be copied, but not edited as a block.
+ * tags=data-consumer
+ */
+export const EditableInstrumentsCellBlockSelection = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableInstrumentsTemplate allowCellBlockSelection copyOption="All" />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+/** tags=data-consumer */
+export const EditableInstrumentsAddEditDelete = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableInstrumentsTemplate copyOption="All" showInlineAddRow />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
 const UseEditableTableSessionReadinessTemplate = ({
   delaySubscription,
 }: {
@@ -516,6 +573,7 @@ const UseEditableTableSessionReadinessTemplate = ({
 }) => {
   const [editMode, setEditMode] = useState<EditMode>("view");
   const [canReleaseSubscription, setCanReleaseSubscription] = useState(false);
+  const [dirtyAtCancel, setDirtyAtCancel] = useState<boolean>();
   const releaseSubscriptionRef = useRef<() => void>(undefined);
   const { VuuDataSource } = useData();
   const columns = useMemo(() => schema.columns.map(toColumnName), []);
@@ -553,17 +611,26 @@ const UseEditableTableSessionReadinessTemplate = ({
     return dataSource;
   }, [VuuDataSource, columns, delaySubscription]);
 
-  const { dataSource, isEditSessionReady, sessionDataSource } =
+  const { dataSource, editSession, isEditSessionReady, sessionDataSource } =
     useEditableTable({
       dataSource: sourceDataSource,
       isEditMode: editMode === "edit",
-      onCancel: () => setEditMode("view"),
+      onCancel: () => {
+        setDirtyAtCancel(editSession.isDirty);
+        setEditMode("view");
+      },
       onSave: () => setEditMode("view"),
     });
 
   const config = useMemo<TableConfig>(
-    () => ({ columns: InstrumentColumns }),
-    [],
+    () => ({
+      columns: isEditSessionReady
+        ? InstrumentColumns.map((col) =>
+            col.name === "lotSize" ? { ...col, editable: true } : col,
+          )
+        : InstrumentColumns,
+    }),
+    [isEditSessionReady],
   );
 
   return (
@@ -575,11 +642,22 @@ const UseEditableTableSessionReadinessTemplate = ({
       >
         Release subscription
       </button>
+      <button
+        disabled={!sessionDataSource}
+        onClick={() => sessionDataSource?.unsubscribe()}
+      >
+        Disconnect session
+      </button>
       <output
+        data-dirty={editSession.isDirty}
+        data-dirty-at-cancel={dirtyAtCancel}
+        data-mode={editMode}
         data-ready={isEditSessionReady}
         data-session={Boolean(sessionDataSource)}
       />
-      <Table config={config} dataSource={dataSource} />
+      <DataEditingProvider editSession={editSession}>
+        <Table config={config} dataSource={dataSource} />
+      </DataEditingProvider>
     </div>
   );
 };
@@ -681,9 +759,24 @@ export const InstrumentsAddEditDelete = () => (
 
 const EditableTestTableTemplate = ({
   allowUpload = false,
+  columnTypes,
+  insertOnlyColumns,
+  optionalColumns,
   tableName,
 }: {
   allowUpload?: boolean;
+  /**
+   * Column types applied in edit mode, keyed by column name. Used to attach
+   * client-side validation rules.
+   */
+  columnTypes?: Readonly<Record<string, DataValueTypeDescriptor>>;
+  /** Columns that can be edited when a row is added, but not after. */
+  insertOnlyColumns?: readonly string[];
+  /**
+   * Columns that may be left blank when adding a row. All other columns
+   * must have a value before the inline add row will insert the row.
+   */
+  optionalColumns?: readonly string[];
   tableName: TestTableName;
 }) => {
   const [editMode, setEditMode] = useState<EditMode>("view");
@@ -747,14 +840,29 @@ const EditableTestTableTemplate = ({
           :
           tableSchema.columns.map<ColumnDescriptor>((column) => ({
             ...column,
-            editable: true,
+            editable: insertOnlyColumns?.includes(column.name)
+              ? { insert: true, update: false }
+              : true,
+            ...(columnTypes?.[column.name]
+              ? { type: columnTypes[column.name] }
+              : undefined),
+            required: optionalColumns?.includes(column.name)
+              ? false
+              : column.required,
           })).concat({ hidden: true, name: "vuuAction" }, UNDO_DELETE_COLUMN),
       columnDefaultWidth: 150,
       rowClassNameGenerators,
       rowSeparators: true,
       zebraStripes: true,
     }),
-    [isEditSessionReady, rowClassNameGenerators, tableSchema.columns],
+    [
+      columnTypes,
+      insertOnlyColumns,
+      isEditSessionReady,
+      optionalColumns,
+      rowClassNameGenerators,
+      tableSchema.columns,
+    ],
   );
 
   const showUploadPreview = useCallback(
@@ -853,10 +961,94 @@ const EditableTestTableTemplate = ({
   );
 };
 
-export const TestTableEmpty = () => (
+export const TestTableEmpty = ({
+  optionalColumns,
+}: {
+  optionalColumns?: readonly string[];
+} = {}) => (
   <LocalDataSourceProvider>
     <NotificationsProvider>
-      <EditableTestTableTemplate tableName="TestEditEmpty" />
+      <EditableTestTableTemplate
+        optionalColumns={optionalColumns}
+        tableName="TestEditEmpty"
+      />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+const OPTIONAL_DESCRIPTION_AND_QUANTITY = ["description", "quantity"] as const;
+
+/**
+ * description (string) and quantity (int) may be left blank when adding a
+ * row; id, price and externalId are required.
+ * @title Test table empty, optional columns
+ */
+export const TestTableEmptyOptionalColumns = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableTestTableTemplate
+        optionalColumns={OPTIONAL_DESCRIPTION_AND_QUANTITY}
+        tableName="TestEditEmpty"
+      />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+const OPTIONAL_FINAL_COLUMN = ["externalId"] as const;
+
+/**
+ * externalId, the final column, may be left blank when adding a row.
+ * @title Test table empty, optional final column
+ */
+export const TestTableEmptyOptionalFinalColumn = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableTestTableTemplate
+        optionalColumns={OPTIONAL_FINAL_COLUMN}
+        tableName="TestEditEmpty"
+      />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+const FINAL_DROPDOWN_COLUMN_TYPES: Readonly<
+  Record<string, DataValueTypeDescriptor>
+> = {
+  externalId: {
+    name: "number",
+    renderer: { name: "dropdown-cell", values: ["1001", "1002", "1003"] },
+  },
+};
+
+/**
+ * externalId, the final column, is chosen from a list.
+ * @title Test table empty, final dropdown
+ */
+export const TestTableEmptyFinalDropdown = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableTestTableTemplate
+        columnTypes={FINAL_DROPDOWN_COLUMN_TYPES}
+        tableName="TestEditEmpty"
+      />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+const INSERT_ONLY_ID = ["id"] as const;
+
+/**
+ * id can be edited when a row is added, and on rows added in this edit
+ * session, but not on saved rows.
+ * @title Test table empty, insert-only id
+ */
+export const TestTableEmptyInsertOnlyId = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableTestTableTemplate
+        insertOnlyColumns={INSERT_ONLY_ID}
+        tableName="TestEditEmpty"
+      />
     </NotificationsProvider>
   </LocalDataSourceProvider>
 );
@@ -871,10 +1063,80 @@ export const TestTableEmptyWithUpload = () => (
   </LocalDataSourceProvider>
 );
 
+/** @title Test table five rows */
 export const TestTableFIveRows = () => (
   <LocalDataSourceProvider>
     <NotificationsProvider>
       <EditableTestTableTemplate tableName="TestEdit" />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+const CLIENT_VALIDATION_COLUMN_TYPES: Readonly<
+  Record<string, DataValueTypeDescriptor>
+> = {
+  id: {
+    name: "string",
+    rules: [{ name: "vuu-case", value: "upper" }],
+  },
+  description: {
+    name: "string",
+    rules: [
+      {
+        name: "vuu-pattern",
+        value: "^.{0,12}$",
+        message: "description must be at most 12 characters",
+      },
+    ],
+  },
+  quantity: {
+    name: "number",
+    rules: [
+      {
+        name: "vuu-pattern",
+        phase: "change",
+        value: "^[0-9]*$",
+        message: "quantity must contain digits only",
+      },
+    ],
+  },
+};
+
+const OPTIONAL_DESCRIPTION = ["description"] as const;
+
+/**
+ * Client-side validation rules: id must be uppercase and description at most
+ * 12 characters (checked on commit); quantity must contain digits only
+ * (checked on every keystroke). description is optional when adding a row.
+ * @title Test table five rows, client validation
+ */
+export const TestTableFiveRowsClientValidation = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableTestTableTemplate
+        columnTypes={CLIENT_VALIDATION_COLUMN_TYPES}
+        optionalColumns={OPTIONAL_DESCRIPTION}
+        tableName="TestEdit"
+      />
+    </NotificationsProvider>
+  </LocalDataSourceProvider>
+);
+
+const OPTIONAL_QUANTITY = ["quantity"] as const;
+
+/**
+ * Server-side validation rules, applied by the local simulator to cell edits
+ * and added rows: quantity must be between 1 and 1000, price must be greater
+ * than zero. quantity is optional when adding a row.
+ * @title Test table five rows, server validation
+ */
+export const TestTableFiveRowsServerValidation = () => (
+  <LocalDataSourceProvider>
+    <NotificationsProvider>
+      <EditableTestTableTemplate
+        optionalColumns={OPTIONAL_QUANTITY}
+        tableName="TestEditValidation"
+      />
     </NotificationsProvider>
   </LocalDataSourceProvider>
 );
@@ -1114,6 +1376,7 @@ const BulkEditTableTemplate = ({
             parentDs={sourceDataSource}
             rowClassNameGenerators={rowClassNameGenerators}
             sessionDs={sessionDataSource}
+            showColumnCascadingUpdateEditor
           />
         </DataEditingProvider>,
         "Edit rows",
@@ -1306,7 +1569,7 @@ const AddRowPanel = ({
         />
       </div>
       {insertErrorMessage && (
-        <div style={{ color: "var(--salt-status-error-foreground)" }}>
+        <div style={{ color: "var(--salt-status-error-foreground-informative)" }}>
           {insertErrorMessage}
         </div>
       )}

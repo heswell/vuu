@@ -14,6 +14,7 @@ import {
   ShowColumnHeaderMenus,
   TableConfig,
   TableConfigChangeHandler,
+  TablePinnedRows,
   TableRowClickHandler,
   TableRowSelectHandler,
   TableSelectionModel,
@@ -44,6 +45,7 @@ import {
 import { Row as DefaultRow } from "./Row";
 import { TableCellBlock } from "./cell-block/cellblock-utils";
 import { PaginationControl } from "./pagination";
+import { PinnedRows } from "./pinned-rows/PinnedRows";
 import { getRowsInRenderOrder } from "./render-order";
 import { ScrollLimitNotice } from "./scroll-limit-notice";
 import { TableHeader } from "./table-header";
@@ -55,7 +57,12 @@ import tableCss from "./Table.css";
 
 const classBase = "vuuTable";
 
-export type TableNavigationStyle = "none" | "cell" | "row" | "tree";
+export type TableNavigationStyle =
+  | "none"
+  | "cell"
+  | "editable-cell"
+  | "row"
+  | "tree";
 
 // A dummy Table Row rendered once and not visible. We measure this to
 // determine height of Row(s) and monitor it for size changes (in
@@ -98,6 +105,12 @@ export interface TableProps extends Omit<
    * Allow a block of cells to be selected. Typically to be copied.
    */
   allowCellBlockSelection?: boolean;
+  /**
+   * In a table that is being edited, allow a value to be typed into a block
+   * of cells and set on every cell of the block. Implies
+   * allowCellBlockSelection. Default is false.
+   */
+  allowCellBlockEditing?: boolean;
   /**
    * Allow columns to be manually resized by user. Default is true. This can also be
    * set on individual ColumnDescriptors for more fine grained control.
@@ -193,6 +206,9 @@ export interface TableProps extends Omit<
 
   /**
    * Determines bahaviour of keyboard navigation , either row focused or cell focused.
+   * `editable-cell` is cell navigation that moves only between editable cells,
+   * when the table has editable columns. `cell` does the same only while an edit
+   * session is in progress.
    * `tree` is a specialised navigation behaviour only useful where table is being
    * used to present purely grouped data (see TreeTable)
    */
@@ -215,6 +231,11 @@ export interface TableProps extends Omit<
 
   onHighlight?: (idx: number) => void;
   /**
+   * Invoked when the number of pinned rows changes. Row count reporting for
+   * the Table body (e.g. via DataSourceStats) does not include pinned rows.
+   */
+  onPinnedRowCountChange?: (count: number) => void;
+  /**
    * callback invoked when user 'clicks' a table row. CLick triggered either
    * via mouse click or keyboard (default ENTER);
    */
@@ -232,6 +253,14 @@ export interface TableProps extends Omit<
   onSelectCellBlock?: (cellBlock: TableCellBlock) => void;
 
   onSelectionChange?: SelectionChangeHandler;
+  /**
+   * Rows to display above the scrolling body, identified by key. The Table
+   * creates a second data source for these rows, on the same Vuu table as
+   * dataSource, and excludes them from dataSource via its baseFilter. Pinned
+   * rows follow the sort and columns of dataSource and are never grouped.
+   * Pinned rows require a dataSource with a Vuu table.
+   */
+  pinnedRows?: TablePinnedRows;
   renderBufferSize?: number;
 
   /**
@@ -286,6 +315,12 @@ export interface TableProps extends Omit<
    */
   showColumnHeaders?: boolean;
   /**
+   * When there are no rows and `EmptyDisplay` is shown, show the column
+   * headers above it. By default `EmptyDisplay` replaces the headers.
+   * @default false
+   */
+  showColumnHeadersWhenEmpty?: boolean;
+  /**
    * if false, column headers will not display menu icon. If true, all available Column Menu
    * actions will be available via the menu. Alternatively, a map of specific column menu
    * permissions can be provided to allow control over which menu items are presented.
@@ -314,6 +349,7 @@ const TableCore = ({
   EmptyDisplay,
   HeaderCell,
   Row = DefaultRow,
+  allowCellBlockEditing,
   allowCellBlockSelection,
   allowDragColumnHeader = true,
   allowDragDrop,
@@ -338,10 +374,12 @@ const TableCore = ({
   onDragStart,
   onDrop,
   onHighlight,
+  onPinnedRowCountChange,
   onRowClick: onRowClickProp,
   onSelect,
   onSelectCellBlock,
   onSelectionChange,
+  pinnedRows,
   renderBufferSize = 0,
   revealSelected,
   rowActionHandlers,
@@ -349,6 +387,7 @@ const TableCore = ({
   scrollingApiRef,
   selectionModel = "extended",
   showColumnHeaders = true,
+  showColumnHeadersWhenEmpty = false,
   showColumnHeaderMenus = true,
   showPaginationControls,
   size,
@@ -374,11 +413,13 @@ const TableCore = ({
   const {
     allRowsSelected,
     cellBlock,
+    columnHeaderState,
     columns,
     dataRows,
     draggableRow,
     editSessionInProgress,
     focusCellPlaceholderKeyDown,
+    hasEditableColumns,
     focusCellPlaceholderRef,
     getRowOffset,
     handleColumnAction,
@@ -395,6 +436,7 @@ const TableCore = ({
     onRowClick,
     onSortColumn,
     onToggleGroup,
+    pinnedRows: pinnedRowsModel,
     rowClassNameGenerator,
     scrollLimitInEffect,
     scrollProps,
@@ -404,6 +446,7 @@ const TableCore = ({
     viewportMeasurements,
     ...tableProps
   } = useTable({
+    allowCellBlockEditing,
     allowCellBlockSelection,
     allowDragDrop,
     allowSelectCheckboxRow,
@@ -421,10 +464,12 @@ const TableCore = ({
     onDragStart,
     onDrop,
     onHighlight,
+    onPinnedRowCountChange,
     onRowClick: onRowClickProp,
     onSelect,
     onSelectCellBlock,
     onSelectionChange,
+    pinnedRows,
     renderBufferSize,
     revealSelected,
     rowHeight,
@@ -454,6 +499,8 @@ const TableCore = ({
     "--content-width": `${viewportMeasurements.contentWidth}px`,
     "--pinned-width-left": `${viewportMeasurements.pinnedWidthLeft}px`,
     "--pinned-width-right": `${viewportMeasurements.pinnedWidthRight}px`,
+    "--pinned-rows-top": `${Math.max(0, columnHeaderState.height)}px`,
+    "--pinned-rows-height": `${pinnedRowsModel?.visibleHeight ?? 0}px`,
     "--total-header-height": `${headerHeight}px`,
     "--viewport-body-height": `${viewportMeasurements.viewportBodyHeight}px`,
     "--table-selection-bookend-width": `${selectionBookendWidth}px`,
@@ -479,8 +526,30 @@ const TableCore = ({
         </div>
       ) : null}
 
+      {pinnedRowsModel?.isScrollable ? (
+        <div
+          aria-hidden
+          className={`${classBase}-pinnedRowsScrollbar`}
+          ref={pinnedRowsModel.setScrollbarRef}
+          style={cssVariables}
+          tabIndex={-1}
+        >
+          <div
+            className={`${classBase}-pinnedRowsScrollbarContent`}
+            style={{ height: pinnedRowsModel.rowCount * rowHeight }}
+          />
+        </div>
+      ) : null}
+
       {dataSource.size === 0 && EmptyDisplay ? (
-        <div className={`${classBase}-emptyDisplay`}>
+        <div
+          className={cx(`${classBase}-emptyDisplay`, {
+            [`${classBase}-emptyDisplay-belowHeaders`]:
+              (showColumnHeaders && showColumnHeadersWhenEmpty) ||
+              (pinnedRowsModel?.rowCount ?? 0) > 0,
+          })}
+          style={cssVariables}
+        >
           <EmptyDisplay />{" "}
         </div>
       ) : null}
@@ -494,6 +563,7 @@ const TableCore = ({
           {...tableProps}
           className={cx(`${classBase}-table`, {
             [`${classBase}-editing`]: editSessionInProgress,
+            [`${classBase}-editable`]: hasEditableColumns,
           })}
           role="table"
           tabIndex={disableFocus ? undefined : -1}
@@ -521,6 +591,27 @@ const TableCore = ({
               tableConfig={tableConfig}
               tableId={id}
               virtualColSpan={scrollProps.virtualColSpan}
+            />
+          ) : null}
+          {pinnedRowsModel && headersReady ? (
+            <PinnedRows
+              Row={Row}
+              allowSelectCheckboxRow={allowSelectCheckboxRow}
+              columns={scrollProps.columnsWithinViewport}
+              groupToggleTarget={groupToggleTarget}
+              highlightedIndex={highlightedIndex}
+              isRowSelectable={isRowSelectable}
+              lowerCaseSearchPattern={lowerCaseSearchPattern}
+              menuActionHandler={handleColumnAction}
+              model={pinnedRowsModel}
+              onSelect={onSelect}
+              rowActionHandlers={rowActionHandlers}
+              rowClassNameGenerator={rowClassNameGenerator}
+              rowHeight={rowHeight}
+              selectionModel={selectionModel}
+              showBookends={selectionBookendWidth > 0}
+              virtualColSpan={scrollProps.virtualColSpan}
+              zebraStripes={tableAttributes.zebraStripes}
             />
           ) : null}
           {readyToRenderTableBody ? (
@@ -628,6 +719,7 @@ export const Table = forwardRef(function Table(
     EmptyDisplay,
     HeaderCell,
     Row,
+    allowCellBlockEditing,
     allowCellBlockSelection,
     allowDragColumnHeader,
     allowDragDrop,
@@ -653,10 +745,12 @@ export const Table = forwardRef(function Table(
     onDragStart,
     onDrop,
     onHighlight,
+    onPinnedRowCountChange,
     onRowClick,
     onSelect,
     onSelectCellBlock,
     onSelectionChange,
+    pinnedRows,
     renderBufferSize,
     revealSelected,
     resizeStrategy,
@@ -667,6 +761,7 @@ export const Table = forwardRef(function Table(
     searchPattern = "",
     selectionModel,
     showColumnHeaders,
+    showColumnHeadersWhenEmpty,
     showColumnHeaderMenus,
     showPaginationControls,
     style: styleProp,
@@ -703,6 +798,12 @@ export const Table = forwardRef(function Table(
   }
   if (dataSource === undefined) {
     throw Error("vuu Table requires dataSource prop");
+  }
+
+  if (showPaginationControls && pinnedRows) {
+    console.warn(
+      `Table: pinnedRows are not supported with pagination controls and will not be shown`,
+    );
   }
 
   if (showPaginationControls && renderBufferSize !== undefined) {
@@ -786,6 +887,7 @@ export const Table = forwardRef(function Table(
           EmptyDisplay={EmptyDisplay}
           HeaderCell={HeaderCell}
           Row={Row}
+          allowCellBlockEditing={allowCellBlockEditing}
           allowCellBlockSelection={allowCellBlockSelection}
           allowDragColumnHeader={allowDragColumnHeader}
           allowDragDrop={allowDragDrop}
@@ -807,10 +909,12 @@ export const Table = forwardRef(function Table(
           onDragStart={onDragStart}
           onDrop={onDrop}
           onHighlight={onHighlight}
+          onPinnedRowCountChange={onPinnedRowCountChange}
           onRowClick={onRowClick}
           onSelect={onSelect}
           onSelectCellBlock={onSelectCellBlock}
           onSelectionChange={onSelectionChange}
+          pinnedRows={showPaginationControls ? undefined : pinnedRows}
           renderBufferSize={
             showPaginationControls ? 0 : Math.max(5, renderBufferSize ?? 0)
           }
@@ -822,6 +926,7 @@ export const Table = forwardRef(function Table(
           lowerCaseSearchPattern={lowerCase(searchPattern)}
           selectionModel={selectionModel}
           showColumnHeaders={showColumnHeaders}
+          showColumnHeadersWhenEmpty={showColumnHeadersWhenEmpty}
           showColumnHeaderMenus={showColumnHeaderMenus}
           showPaginationControls={showPaginationControls}
           size={reduceSizeHeight(size, footerHeight)}

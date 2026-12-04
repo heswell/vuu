@@ -1,4 +1,8 @@
-import { type RpcMenuService, VuuModule } from "../core/module/VuuModule";
+import {
+  type RpcMenuService,
+  sessionTableDefsFor,
+  VuuModule,
+} from "../core/module/VuuModule";
 import { buildDataColumnMap, type Table } from "../Table";
 import {
   DefaultColumnGenerator,
@@ -6,6 +10,7 @@ import {
 } from "../vuu-row-generator";
 import tableContainer from "../core/table/TableContainer";
 import type { TableSchema } from "@vuu-ui/vuu-data-types";
+import type { VuuRowDataItemType } from "@vuu-ui/vuu-protocol-types";
 import { withNanoMs } from "../data-utils";
 import { toSchemaColumn } from "@vuu-ui/vuu-utils";
 
@@ -20,9 +25,11 @@ export type TestTableName =
   | "LinkParent"
   | "LinkChild"
   | "ChartTable"
+  | "ChartVariantTable"
   | "MaxScrollEndTable"
   | "TestEditEmpty"
-  | "TestEdit";
+  | "TestEdit"
+  | "TestEditValidation";
 
 const { RowGenerator } = defaultGenerators;
 
@@ -30,6 +37,42 @@ const generateRows = (tableSchema: TableSchema, count: number) => {
   const columnGenerator = RowGenerator(tableSchema.columns.map((c) => c.name));
   return new Array(count).fill(1).map((_, i) => columnGenerator(i));
 };
+
+export const CHART_VARIANT_MAX_SERIES = 50;
+export const CHART_VARIANT_PREFIXES = Array.from(
+  { length: CHART_VARIANT_MAX_SERIES },
+  (_, i) => `series_${String(i + 1).padStart(2, "0")}`,
+);
+export const CHART_VARIANT_SUFFIXES = ["set_a", "set_b", "set_c"];
+
+const chartVariantColumns: TableSchema["columns"] = [
+  { name: "id", serverDataType: "string" },
+  { name: "date", serverDataType: "string" },
+  ...CHART_VARIANT_PREFIXES.flatMap((prefix) =>
+    CHART_VARIANT_SUFFIXES.map((suffix) => ({
+      name: `${prefix}_${suffix}`,
+      serverDataType: "double" as const,
+    })),
+  ),
+];
+
+// Each set is a fixed fraction of the set_a value for the same prefix.
+const chartVariantScale = [1, 0.6, 0.3];
+
+/**
+ * 25 days of deterministic values for each <prefix>_set_<x> column.
+ */
+const chartVariantRows = () =>
+  Array.from({ length: 25 }, (_, day) => {
+    const date = new Date(Date.UTC(2026, 3, 2 + day))
+      .toISOString()
+      .slice(0, 10);
+    const values = CHART_VARIANT_PREFIXES.flatMap((_, p) => {
+      const base = 100 + p * 20 + Math.round(15 * Math.sin((day + p * 3) / 4));
+      return chartVariantScale.map((scale) => Math.round(base * scale));
+    });
+    return [String(day + 1).padStart(3, "0"), date, ...values];
+  });
 
 const testEditColumns: TableSchema["columns"] = [
   { name: "id", serverDataType: "string" },
@@ -40,6 +83,33 @@ const testEditColumns: TableSchema["columns"] = [
   // { name: "tradeDate", serverDataType: "epochtimestamp" },
   { name: "externalId", serverDataType: "long" },
 ];
+
+export const TEST_EDIT_VALIDATION_QUANTITY_MESSAGE =
+  "quantity must be between 1 and 1000";
+export const TEST_EDIT_VALIDATION_PRICE_MESSAGE =
+  "price must be greater than zero";
+
+/**
+ * Server-side rules for the TestEditValidation table, applied to cell edits
+ * and to added rows.
+ */
+const validateTestEditValidation = (
+  column: string,
+  value: VuuRowDataItemType,
+): string | undefined => {
+  if (column === "quantity") {
+    const quantity = Number(value);
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 1000) {
+      return TEST_EDIT_VALIDATION_QUANTITY_MESSAGE;
+    }
+  } else if (column === "price") {
+    const price = Number(value);
+    if (!(price > 0)) {
+      return TEST_EDIT_VALIDATION_PRICE_MESSAGE;
+    }
+  }
+  return undefined;
+};
 
 class TestModule extends VuuModule<TestTableName> {
   #schemas: Record<TestTableName, TableSchema> = {
@@ -108,6 +178,12 @@ class TestModule extends VuuModule<TestTableName> {
       rangeLimits: DEFAULT_RANGE_LIMITS,
       table: { module: "TEST", table: "ChartTable" },
     },
+    ChartVariantTable: {
+      columns: chartVariantColumns,
+      key: "id",
+      rangeLimits: DEFAULT_RANGE_LIMITS,
+      table: { module: "TEST", table: "ChartVariantTable" },
+    },
     MaxScrollEndTable: {
       columns: DefaultColumnGenerator(6).map((col) => toSchemaColumn({
         ...col,
@@ -131,6 +207,12 @@ class TestModule extends VuuModule<TestTableName> {
       key: "id",
       rangeLimits: DEFAULT_RANGE_LIMITS,
       table: { module: "TEST", table: "TestEdit" },
+    },
+    TestEditValidation: {
+      columns: testEditColumns,
+      key: "id",
+      rangeLimits: DEFAULT_RANGE_LIMITS,
+      table: { module: "TEST", table: "TestEditValidation" },
     },
   };
 
@@ -213,6 +295,11 @@ class TestModule extends VuuModule<TestTableName> {
       ],
       buildDataColumnMap(this.#schemas, "ChartTable"),
     ),
+    ChartVariantTable: tableContainer.createTable(
+      this.#schemas.ChartVariantTable,
+      chartVariantRows(),
+      buildDataColumnMap(this.#schemas, "ChartVariantTable"),
+    ),
     MaxScrollEndTable: tableContainer.createTable(
       this.#schemas.MaxScrollEndTable,
       generateRows(this.#schemas.MaxScrollEndTable, 1_000),
@@ -235,6 +322,18 @@ class TestModule extends VuuModule<TestTableName> {
       ],
       buildDataColumnMap(this.#schemas, "TestEdit"),
     ),
+    TestEditValidation: tableContainer.createTable(
+      this.#schemas.TestEditValidation,
+      // prettier-ignore
+      [
+        ["VAL-001", "Alpha", 12, 101.25, true, 1001],
+        ["VAL-002", "Bravo", 24, 202.5, false, 1002],
+        ["VAL-003", "Charlie", 36, 303.75, true, 1003],
+        ["VAL-004", "Delta", 48, 405, true, 1004],
+        ["VAL-005", "Echo", 60, 506.25, false, 1005],
+      ],
+      buildDataColumnMap(this.#schemas, "TestEditValidation"),
+    ),
   };
   constructor() {
     super("TEST");
@@ -243,6 +342,26 @@ class TestModule extends VuuModule<TestTableName> {
   get menus() {
     return undefined;
   }
+  protected editableTables: readonly TestTableName[] = [
+    "ChartTable",
+    "TestEdit",
+    "TestEditEmpty",
+    "TestEditValidation",
+  ];
+  protected sessionTableDefs = {
+    ...sessionTableDefsFor(this.#schemas.ChartTable, ["edit"]),
+    ...sessionTableDefsFor(this.#schemas.TestEdit, ["edit"]),
+    // Only the prices of a TestEdit row are edited.
+    "edit-TestEdit-prices": {
+      columns: testEditColumns.filter(({ name }) =>
+        ["id", "quantity", "price"].includes(name),
+      ),
+      key: "id",
+    },
+    ...sessionTableDefsFor(this.#schemas.TestEditEmpty, ["edit", "import"]),
+    ...sessionTableDefsFor(this.#schemas.TestEditValidation, ["edit"]),
+  };
+
   get services() {
     return undefined;
   }
@@ -262,6 +381,16 @@ class TestModule extends VuuModule<TestTableName> {
   }
   get visualLinks() {
     return undefined;
+  }
+
+  protected validateEdit(
+    tableName: TestTableName,
+    column: string,
+    value: VuuRowDataItemType,
+  ) {
+    return tableName === "TestEditValidation"
+      ? validateTestEditValidation(column, value)
+      : undefined;
   }
 }
 

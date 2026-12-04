@@ -1,4 +1,4 @@
-import {
+import type {
   ConnectOptions,
   DataSourceCallbackMessage,
   ServerAPI,
@@ -6,7 +6,7 @@ import {
   TableSchema,
   VuuUIMessageIn,
 } from "@vuu-ui/vuu-data-types";
-import {
+import type {
   SelectRequest,
   SelectResponse,
   VuuCreateVisualLink,
@@ -16,10 +16,12 @@ import {
   VuuTableList,
   VuuTableListRequest,
   VuuTableMetaRequest,
+  ShowNotificationAction,
 } from "@vuu-ui/vuu-protocol-types";
 import {
   DeferredPromise,
   EventEmitter,
+  hasRpcResponseNotification,
   isConnectionQualityMetrics,
   isRequestResponse,
   isTableSchemaMessage,
@@ -27,14 +29,14 @@ import {
   uuid,
 } from "@vuu-ui/vuu-utils";
 import {
-  ConnectionStatus,
-  WebSocketConnectionEvents,
+  type ConnectionStatus,
+  type WebSocketConnectionEvents,
   isWebSocketConnectionStatus,
 } from "./WebSocketConnection";
 import { DedicatedWorker } from "./DedicatedWorker";
 import { shouldMessageBeRoutedToDataSource } from "./data-source";
 
-import { ConnectionQualityMetrics } from "@vuu-ui/vuu-data-types";
+import type { ConnectionQualityMetrics } from "@vuu-ui/vuu-data-types";
 
 export type PostMessageToClientCallback = (
   msg: DataSourceCallbackMessage,
@@ -42,6 +44,11 @@ export type PostMessageToClientCallback = (
 
 export type ConnectionEvents = WebSocketConnectionEvents & {
   "connection-metrics": (message: ConnectionQualityMetrics) => void;
+  /**
+   * A notification the server attached to an RPC response. The caller gets
+   * only the response's result, so the notification is emitted here.
+   */
+  "server-notification": (action: ShowNotificationAction) => void;
 };
 
 type RegisteredViewport = {
@@ -56,12 +63,19 @@ class ConnectionManager extends EventEmitter<ConnectionEvents> {
   #deferredServerAPI = new DeferredPromise<ServerAPI>();
   #pendingRequests = new Map();
   #viewports = new Map<string, RegisteredViewport>();
-  // #worker?: Worker;
-  #worker: DedicatedWorker;
+  #dedicatedWorker: DedicatedWorker | undefined;
 
   private constructor() {
     super();
-    this.#worker = new DedicatedWorker(this.handleMessageFromWorker);
+  }
+
+  /**
+   * The worker is created on first use, so importing this module (e.g. in
+   * tests, or on a page that never connects) doesn't start one.
+   */
+  get #worker() {
+    this.#dedicatedWorker ??= new DedicatedWorker(this.handleMessageFromWorker);
+    return this.#dedicatedWorker;
   }
 
   public static get instance(): ConnectionManager {
@@ -109,12 +123,12 @@ class ConnectionManager extends EventEmitter<ConnectionEvents> {
   }
 
   disableActiveSubscriptions() {
-    console.log(`[ConnectionManager] disableActiveSubscriptions`);
+    console.log("[ConnectionManager] disableActiveSubscriptions");
     this.#worker.send({ type: "disable-all-active" });
   }
 
   enableActiveSubscriptions() {
-    console.log(`[ConnectionManager] enableActiveSubscriptions`);
+    console.log("[ConnectionManager] enableActiveSubscriptions");
     this.#worker.send({ type: "enable-all-active" });
   }
 
@@ -136,6 +150,9 @@ class ConnectionManager extends EventEmitter<ConnectionEvents> {
     } else if (isConnectionQualityMetrics(message)) {
       this.emit("connection-metrics", message);
     } else if (isRequestResponse(message)) {
+      if (hasRpcResponseNotification(message)) {
+        this.emit("server-notification", message.action);
+      }
       const { requestId } = message;
       if (this.#pendingRequests.has(requestId)) {
         const { resolve } = this.#pendingRequests.get(requestId);
@@ -166,7 +183,7 @@ class ConnectionManager extends EventEmitter<ConnectionEvents> {
     subscribe: (message, callback) => {
       if (this.#viewports.get(message.viewport)) {
         throw Error(
-          `ConnectionManager attempting to subscribe with an existing viewport id`,
+          "ConnectionManager attempting to subscribe with an existing viewport id",
         );
       }
       // TODO we never use this status
@@ -244,7 +261,8 @@ class ConnectionManager extends EventEmitter<ConnectionEvents> {
   }
 
   destroy() {
-    this.#worker.terminate();
+    this.#dedicatedWorker?.terminate();
+    this.#dedicatedWorker = undefined;
   }
 }
 
