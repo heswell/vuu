@@ -1,12 +1,24 @@
-import { StackLayout, Text } from "@salt-ds/core";
 import {
+  Button,
+  FormField,
+  FormFieldLabel,
+  Input,
+  StackLayout,
+  Text,
+  ToggleButton,
+  ToggleButtonGroup,
+} from "@salt-ds/core";
+import {
+  type ConfirmSubmitContext,
   DataEditingModeProvider,
   type EditFormValidator,
   EditModeToggle,
   useConfirmDiscard,
 } from "@vuu-ui/vuu-data-editing";
 import { LocalDataSourceProvider } from "@vuu-ui/vuu-data-test";
+import { FilterProvider } from "@vuu-ui/vuu-filters";
 import {
+  ConfirmSubmitPrompt,
   EditableTableContainer,
   type EditableTableContainerProps,
   type EditableTableEditStrategy,
@@ -15,11 +27,20 @@ import {
   TableEditorModeToggle,
   EditableTable,
   EditableTableToolbar,
+  usePromptRequest,
+  useTableEditor,
 } from "@vuu-ui/vuu-table-extras";
 import { ModalProvider } from "@vuu-ui/vuu-ui-controls";
 import type { ColumnDescriptor, TableConfig } from "@vuu-ui/vuu-table-types";
-import { useData } from "@vuu-ui/vuu-utils";
-import { useMemo, useState } from "react";
+import { useData } from "@vuu-ui/core";
+import { DataSourceProvider } from "@vuu-ui/vuu-utils";
+import {
+  type ChangeEvent,
+  type SyntheticEvent,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   CURRENCIES,
   INSTRUMENTS,
@@ -564,5 +585,222 @@ const AssociatedLabelTemplate = () => {
 export const ColumnLabelsInCellRenderer = () => (
   <LocalDataSourceProvider>
     <AssociatedLabelTemplate />
+  </LocalDataSourceProvider>
+);
+
+const ConfirmSubmitReasonTemplate = () => {
+  const dataSource = useInstrumentsDataSource();
+  const { ask, request, settle } = usePromptRequest<ConfirmSubmitContext>();
+  const [reason, setReason] = useState("");
+  const [savedReason, setSavedReason] = useState("");
+  // read once the user has answered, by a function created before they typed
+  const reasonRef = useRef(reason);
+  reasonRef.current = reason;
+
+  const confirmSubmit = async (context: ConfirmSubmitContext) => {
+    setReason("");
+    if (!(await ask(context))) {
+      return false;
+    }
+    // this is where the reason would be sent to the server
+    setSavedReason(reasonRef.current);
+    return true;
+  };
+
+  return (
+    <div style={{ width: 1000 }}>
+      <div style={{ height: 400 }}>
+        <EditableTableContainer
+          config={keyColumnConfig}
+          confirmSubmit={confirmSubmit}
+          dataSource={dataSource}
+        />
+      </div>
+      <Text data-testid="saved-reason">{savedReason}</Text>
+      {request ? (
+        <ConfirmSubmitPrompt
+          config={confirmSubmitConfig}
+          confirmButtonProps={{ disabled: reason.trim() === "" }}
+          editSession={request.value.editSession}
+          entityName="instrument"
+          onSettle={settle}
+        >
+          <FormField>
+            <FormFieldLabel>Reason</FormFieldLabel>
+            <Input
+              bordered
+              inputProps={{
+                onChange: (e: ChangeEvent<HTMLInputElement>) =>
+                  setReason(e.target.value),
+              }}
+              value={reason}
+            />
+          </FormField>
+        </ConfirmSubmitPrompt>
+      ) : null}
+    </div>
+  );
+};
+
+/**
+ * Pattern 14. `confirmSubmit` is a function that shows the built-in Submit
+ * changes Prompt, `ConfirmSubmitPrompt`, extended with a reason. Confirm is
+ * disabled until a reason is given.
+ */
+export const ConfirmSubmitReason = () => (
+  <LocalDataSourceProvider>
+    <ConfirmSubmitReasonTemplate />
+  </LocalDataSourceProvider>
+);
+
+const SaveFromToolbar = () => {
+  const { cancel, save } = useTableEditor();
+  return (
+    <>
+      <Button onClick={save}>Apply</Button>
+      <Button onClick={cancel}>Revert</Button>
+    </>
+  );
+};
+
+interface Answer {
+  reject: (error: Error) => void;
+  resolve: (confirmed: boolean) => void;
+}
+
+const ConfirmSubmitFunctionTemplate = () => {
+  const dataSource = useInstrumentsDataSource();
+  const [answer, setAnswer] = useState<Answer>();
+  const [log, setLog] = useState<string[]>([]);
+  const addToLog = (entry: string) => setLog((entries) => [...entries, entry]);
+
+  const confirmSubmit = ({ editSession, force }: ConfirmSubmitContext) => {
+    addToLog(`asked: ${editSession.changedRowKeys.length} row, force ${force}`);
+    return new Promise<boolean>((resolve, reject) =>
+      setAnswer({ reject, resolve }),
+    ).finally(() => setAnswer(undefined));
+  };
+
+  return (
+    <div style={{ width: 1000 }}>
+      <div style={{ height: 400 }}>
+        <EditableTableContainer
+          confirmDiscard={false}
+          confirmSubmit={confirmSubmit}
+          dataSource={dataSource}
+          onError={({ message }, operation) =>
+            addToLog(`${operation} error: ${message}`)
+          }
+          onSaved={() => addToLog("saved")}
+        >
+          <EditableTableToolbar>
+            <TableEditorModeToggle />
+            <SaveFromToolbar />
+          </EditableTableToolbar>
+          <EditableTable config={keyColumnConfig} />
+          <EditableTableFooter />
+        </EditableTableContainer>
+      </div>
+      <StackLayout direction="row" gap={1}>
+        <Button disabled={!answer} onClick={() => answer?.resolve(true)}>
+          Approve
+        </Button>
+        <Button disabled={!answer} onClick={() => answer?.resolve(false)}>
+          Decline
+        </Button>
+        <Button
+          disabled={!answer}
+          onClick={() => answer?.reject(Error("approval unavailable"))}
+        >
+          Fail
+        </Button>
+      </StackLayout>
+      <ul data-testid="log">
+        {log.map((entry, i) => (
+          <li key={i}>{entry}</li>
+        ))}
+      </ul>
+    </div>
+  );
+};
+
+/**
+ * Pattern 14. `confirmSubmit` is a function that waits for an answer given
+ * elsewhere on the page. Apply, in the toolbar, saves with
+ * `useTableEditor().save`, which asks just as Save does. While waiting, Save,
+ * Cancel, Apply and Revert are ignored.
+ */
+export const ConfirmSubmitFunction = () => (
+  <LocalDataSourceProvider>
+    <ConfirmSubmitFunctionTemplate />
+  </LocalDataSourceProvider>
+);
+
+const ALL_CURRENCIES = "All";
+
+// currency suggests the values in the table, in the form for new rows
+const filterInEditModeConfig = withColumnEditOptions({
+  ric: { editable: { insert: true, update: false } },
+  currency: { editor: { name: "typeahead" } },
+});
+
+const FilterInEditModeTemplate = () => {
+  const dataSource = useInstrumentsDataSource();
+  const [currency, setCurrency] = useState(ALL_CURRENCIES);
+  const handleCurrencyChange = (event: SyntheticEvent<HTMLButtonElement>) => {
+    const { value } = event.currentTarget;
+    setCurrency(value);
+    dataSource.filter = {
+      filter: value === ALL_CURRENCIES ? "" : `currency = "${value}"`,
+    };
+  };
+  return (
+    <StackLayout gap={1} style={{ height: 440, width: 900 }}>
+      <ToggleButtonGroup
+        aria-label="Currency"
+        onChange={handleCurrencyChange}
+        value={currency}
+      >
+        {[ALL_CURRENCIES, ...CURRENCIES].map((value) => (
+          <ToggleButton key={value} value={value}>
+            {value}
+          </ToggleButton>
+        ))}
+      </ToggleButtonGroup>
+      <DataSourceProvider dataSource={dataSource}>
+        <div style={{ flex: 1 }}>
+          <EditableTableContainer
+            config={filterInEditModeConfig}
+            createStrategy="form"
+            createTitle="New instrument"
+            dataSource={dataSource}
+          />
+        </div>
+      </DataSourceProvider>
+    </StackLayout>
+  );
+};
+
+/**
+ * Pattern 15. The filter can be changed in Edit mode too. Inside a
+ * `FilterProvider`, the edit session holds every row, not just those that
+ * pass the filter, and its filter follows the table's. Rows changed in the
+ * session stay visible until Save or Cancel, and currency, in the form for
+ * new rows, suggests values outside the filter. Without a `FilterProvider`,
+ * Edit mode keeps the rows, and the filter, it started with.
+ */
+export const FilterInEditMode = ({
+  filterProvider = true,
+}: {
+  filterProvider?: boolean;
+}) => (
+  <LocalDataSourceProvider>
+    {filterProvider ? (
+      <FilterProvider>
+        <FilterInEditModeTemplate />
+      </FilterProvider>
+    ) : (
+      <FilterInEditModeTemplate />
+    )}
   </LocalDataSourceProvider>
 );

@@ -5,12 +5,12 @@ import {
   VuuTypeaheadInput,
   type VuuTypeaheadInputProps,
 } from "@vuu-ui/vuu-ui-controls";
+import { useData } from "@vuu-ui/core";
 import {
   CommitHandler,
   DataSourceProvider,
   Range,
   toColumnName,
-  useData,
 } from "@vuu-ui/vuu-utils";
 import { CSSProperties, ReactNode, useMemo, useState } from "react";
 
@@ -36,6 +36,7 @@ const TypeaheadInputTemplate = ({
   allowFreeInput,
   column = "currency",
   dataSource: dataSourceProp,
+  highlightFirstSuggestion,
   minCharacterCountToTriggerSuggestions = 1,
   onCommit,
   tableName = "instrumentsExtended",
@@ -93,6 +94,7 @@ const TypeaheadInputTemplate = ({
           <VuuTypeaheadInput
             allowFreeInput={allowFreeInput}
             column={column}
+            highlightFirstSuggestion={highlightFirstSuggestion}
             minCharacterCountToTriggerSuggestions={
               minCharacterCountToTriggerSuggestions
             }
@@ -119,6 +121,20 @@ export const CurrencyWithTypeaheadAllowFreeText = ({
   onCommit?: CommitHandler;
 }) => {
   return <TypeaheadInputTemplate onCommit={onCommit} />;
+};
+
+/** tags=data-consumer */
+export const CurrencyWithTypeaheadNoHighlight = ({
+  onCommit,
+}: {
+  onCommit?: CommitHandler;
+}) => {
+  return (
+    <TypeaheadInputTemplate
+      highlightFirstSuggestion={false}
+      onCommit={onCommit}
+    />
+  );
 };
 
 /** tags=data-consumer */

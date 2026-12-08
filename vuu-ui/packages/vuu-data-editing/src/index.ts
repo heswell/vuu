@@ -14,6 +14,10 @@ export {
   type DataEditingProviderProps,
   type DataEditingState,
 } from "./DataEditingProvider";
+export {
+  EditFilteringProvider,
+  useEditFiltering,
+} from "./EditFilteringProvider";
 export { EditModeToggle, type EditModeToggleProps } from "./EditModeToggle";
 export {
   DirectEditSession,
@@ -45,6 +49,13 @@ export {
   withDataRowEditErrors,
 } from "./edit-utils";
 export { EditButtons, type EditButtonProps } from "./EditButtons";
+export {
+  runExclusive,
+  saveEditSession,
+  type ConfirmSubmitContext,
+  type ConfirmSubmitHandler,
+  type SaveEditSessionOptions,
+} from "./saveEditSession";
 export {
   EditField,
   type DropdownEditFieldProps,

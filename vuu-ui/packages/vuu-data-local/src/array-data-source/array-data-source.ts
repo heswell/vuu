@@ -194,7 +194,8 @@ export class ArrayDataSource
     this.#filterColumnsByName = getColumnsByName(columnDescriptors);
     this.dataMap = dataMap;
     this.key = keyColumn
-      ? this.columnDescriptors.findIndex((col) => col.name === keyColumn)
+      ? (dataMap?.[keyColumn] ??
+        this.columnDescriptors.findIndex((col) => col.name === keyColumn))
       : 0;
     this.rangeChangeRowset = rangeChangeRowset;
     this.tableSchema = buildTableSchema(columnDescriptors, keyColumn);
@@ -271,8 +272,14 @@ export class ArrayDataSource
     this.emit("subscribed", subscribedMessage);
 
     if (hasConfigProps) {
+      if (range) {
+        this.constrainRangeToMaxRangeEnd(range);
+        this.#range = range;
+        this.#keys.reset(this.rangeWithBufferWithinMaxRangeEnd);
+      }
       // invoke setter to action config
       this.config = config;
+      this.sendRowsToClient(true);
     } else {
       this.sendSizeUpdateToClient();
       this.emit(
@@ -582,23 +589,25 @@ export class ArrayDataSource
         });
       }
 
-      if (this.#status === "subscribed") {
-        requestAnimationFrame(() => {
+      const isSubscribed = this.#status === "subscribed";
+      requestAnimationFrame(() => {
+        if (isSubscribed) {
           this.sendSizeUpdateToClient();
           if (this.preserveScrollPositionAcrossConfigChange) {
             this.preserveScrollPositionAcrossConfigChange = false;
           } else {
             this.setRange(this.#range.reset, true);
           }
-          this.emit(
-            "config",
-            this._config,
-            this.range,
-            undefined,
-            configChanges,
-          );
-        });
-      }
+        }
+        // emitted whatever the status, e.g. while suspended during an edit session
+        this.emit(
+          "config",
+          this._config,
+          this.range,
+          undefined,
+          configChanges,
+        );
+      });
     }
   }
 
@@ -846,6 +855,23 @@ export class ArrayDataSource
     }
   };
 
+  /**
+   * The keys of the rows in this viewport, as a Vuu server viewport has
+   * them: rows that pass the filter, in sort order. Grouping doesn't
+   * change them.
+   */
+  getViewportKeys(): string[] {
+    const config = this._config;
+    let rows = this.#data;
+    if (hasFilter(config) || hasBaseFilter(config)) {
+      rows = rows.filter(this.getFilterPredicate());
+    }
+    if (hasSort(config)) {
+      rows = sortRows(rows, config.sort, this.#columnMap);
+    }
+    return rows.map((row) => row[KEY]);
+  }
+
   getRowByKey(key: string) {
     const data = this.processedData ?? this.#data;
     return data.find((row) => row[KEY] === key);
@@ -860,7 +886,7 @@ export class ArrayDataSource
 
   protected update = (row: VuuRowDataItemType[], columnName: string) => {
     // TODO take sorting, filtering. grouping into account
-    const keyValue = row[this.key] as string;
+    const keyValue = String(row[this.key]);
     const dataColIndex = this.dataMap?.[columnName] as number;
     return this.updateDataItem(keyValue, columnName, row[dataColIndex]);
   };
@@ -870,7 +896,7 @@ export class ArrayDataSource
     _columnName?: string,
   ) => {
     // TODO take grouping into account
-    const keyValue = row[this.key];
+    const keyValue = String(row[this.key]);
     const dataIndex = this.#data.findIndex((row) => row[KEY] === keyValue);
     if (dataIndex !== -1) {
       const dataSourceRow = toDataSourceRow(this.key)(row, dataIndex);
@@ -878,7 +904,7 @@ export class ArrayDataSource
       // maybe update this in place
       this.#data[dataIndex] = dataSourceRow;
 
-      const { from, to } = this.#range;
+      const { from, to } = this.rangeWithBufferWithinMaxRangeEnd;
 
       const isFiltered = hasFilter(this.config) || hasBaseFilter(this.config);
       const isSorted = hasSort(this.config);

@@ -297,6 +297,90 @@ describe("VuuModule session table blueprints", () => {
     expect(module.items.findByKey("A")?.[1]).toBe("Alpha");
   });
 
+  describe("All copies the rows of the viewport, as in Scala Vuu", () => {
+    const viewport = (module: VuuModule<"items">, config: object) =>
+      module.createDataSource("items", "source-vp", {
+        columns: ["id", "name"],
+        ...config,
+      } as DataSourceConfig) as TickingArrayDataSource;
+
+    const filtered = { filterSpec: { filter: 'name = "Beta"' } };
+    const sorted = {
+      sort: { sortDefs: [{ column: "name", sortType: "D" }] },
+    };
+
+    it("with createSessionTable, only the rows that pass the filter", async () => {
+      const module = new BlueprintModule();
+      const name = sessionTableName(
+        await createSessionTable(viewport(module, filtered), {
+          copyOption: "All",
+          sessionType: "edit",
+        }),
+      );
+      expect(module.session(name).data.map((row) => row[0])).toEqual(["B"]);
+    });
+
+    it("with createSessionTable, in sort order", async () => {
+      const module = new BlueprintModule();
+      const name = sessionTableName(
+        await createSessionTable(viewport(module, sorted), {
+          copyOption: "All",
+          sessionType: "edit",
+        }),
+      );
+      expect(module.session(name).data.map((row) => row[0])).toEqual([
+        "B",
+        "A",
+      ]);
+    });
+
+    it("with beginEditSession, only the rows that pass the filter", async () => {
+      const module = new BlueprintModule();
+      const name = sessionTableName(
+        (await viewport(module, filtered).rpcRequest({
+          type: "RPC_REQUEST",
+          rpcName: "beginEditSession",
+          params: { editSessionMode: "all-rows" },
+        } as never)) as RpcResult,
+      );
+      expect(module.session(name).data.map((row) => row[0])).toEqual(["B"]);
+    });
+
+    it("with copyFrom, the rows of that viewport, the config of this one", async () => {
+      const module = new BlueprintModule();
+      const unfiltered = module.createDataSource("items", "unfiltered-vp", {
+        columns: ["id", "name"],
+      } as DataSourceConfig) as TickingArrayDataSource;
+      const session = (await viewport(
+        module,
+        filtered,
+      ).createSessionDataSource(
+        "All",
+        "edit",
+        undefined,
+        unfiltered,
+      )) as TickingArrayDataSource;
+      const sessionTable = module.session(session.table?.table as string);
+      expect(sessionTable.data.map((row) => row[0])).toEqual(["A", "B"]);
+      expect(session.filter).toMatchObject(filtered.filterSpec);
+    });
+
+    it("with beginEditSession and copyFrom, the rows of that viewport", async () => {
+      const module = new BlueprintModule();
+      const unfiltered = module.createDataSource("items", "unfiltered-vp", {
+        columns: ["id", "name"],
+      } as DataSourceConfig) as TickingArrayDataSource;
+      const session = (await viewport(module, filtered).beginEditSession(
+        "all-rows",
+        undefined,
+        unfiltered,
+      )) as TickingArrayDataSource;
+      const sessionTable = module.session(session.viewport as string);
+      expect(sessionTable.data.map((row) => row[0])).toEqual(["A", "B"]);
+      expect(session.filter).toMatchObject(filtered.filterSpec);
+    });
+  });
+
   it("beginEditSession works without a blueprint or editableTables", async () => {
     const module = new BlueprintModule({
       editable: false,

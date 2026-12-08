@@ -195,7 +195,7 @@
                 <plugin>
                     <groupId>net.alchim31.maven</groupId>
                     <artifactId>scala-maven-plugin</artifactId>
-                    <version>4.10.1</version>
+                    <version>4.10.2</version>
                     <configuration>
                         <args>
                             <arg>-feature</arg>
@@ -264,7 +264,7 @@
                 <plugin>
                     <groupId>org.codehaus.mojo</groupId>
                     <artifactId>license-maven-plugin</artifactId>
-                    <version>2.10.0</version>
+                    <version>2.10.1</version>
                     <configuration>
                         <failOnBlacklist>true</failOnBlacklist>
                         <failOnMissing>true</failOnMissing>
