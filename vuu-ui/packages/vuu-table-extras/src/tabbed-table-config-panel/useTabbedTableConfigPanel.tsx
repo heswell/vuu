@@ -4,11 +4,14 @@ import { useContextPanel } from "@vuu-ui/vuu-ui-controls";
 import { useCallback, useRef } from "react";
 import { ColumnPickerProps } from "../column-picker/ColumnPicker";
 import { TableSettingsPanelProps } from "../table-settings-panel/TableSettingsPanel";
-import { TabbedTableConfigPanel } from "./TabbedTableConfigPanel";
+import {
+  TabbedTableConfigPanel,
+  type TabbedTableConfigPanelTab,
+} from "./TabbedTableConfigPanel";
 
 export interface TabbedTableConfigPanelHookProps
   extends
-    Pick<ColumnPickerProps, "columnModel">,
+    Pick<ColumnPickerProps, "columnModel" | "columnSetModel">,
     Pick<TableSettingsPanelProps, "onDisplayAttributeChange">,
     Pick<TableProps, "config"> {
   /**
@@ -16,13 +19,17 @@ export interface TabbedTableConfigPanelHookProps
    */
   vuuTable?: VuuTable;
   allowCreateCalculatedColumn?: boolean;
+  /** The tab the panel opens on. Default: "table-settings". */
+  selectedTab?: TabbedTableConfigPanelTab;
 }
 
 export const useTabbedTableConfigPanel = ({
   allowCreateCalculatedColumn,
   columnModel,
+  columnSetModel,
   config,
   onDisplayAttributeChange,
+  selectedTab,
   vuuTable,
 }: TabbedTableConfigPanelHookProps) => {
   const showContextPanel = useContextPanel();
@@ -36,8 +43,10 @@ export const useTabbedTableConfigPanel = ({
         <TabbedTableConfigPanel
           allowCreateCalculatedColumn={allowCreateCalculatedColumn}
           columnModel={columnModel}
+          columnSetModel={columnSetModel}
           config={config}
           onDisplayAttributeChange={onDisplayAttributeChange}
+          selectedTab={selectedTab}
           vuuTable={vuuTable}
         />,
         title,
@@ -46,8 +55,10 @@ export const useTabbedTableConfigPanel = ({
     [
       allowCreateCalculatedColumn,
       columnModel,
+      columnSetModel,
       config,
       onDisplayAttributeChange,
+      selectedTab,
       showContextPanel,
       vuuTable,
     ],

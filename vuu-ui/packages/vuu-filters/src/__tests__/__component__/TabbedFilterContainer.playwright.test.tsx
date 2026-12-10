@@ -7,7 +7,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
     mount,
     page,
   }) => {
-    await mount("Filters/TabbedFilterContainer/MultipleTabbedFilterContainers");
+    await mount("Filtering/FilterPanels/TabbedFilterContainer/MultipleTabbedFilterContainers");
 
     const firstContainer = page.getByTestId("tc-1");
     const secondContainer = page.locator(".vuuTabbedFilterContainer").nth(1);
@@ -42,7 +42,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
       Then when clear is pressed
       Value is cleared and buttons are disabled`, async ({ mount, page }) => {
     const component = await mount(
-      "Filters/TabbedFilterContainer/MultipleTabbedFilterContainers",
+      "Filtering/FilterPanels/TabbedFilterContainer/MultipleTabbedFilterContainers",
     );
 
     const combobox = page.getByTestId("ccy-1").getByRole("combobox");
@@ -77,7 +77,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
   test(`When a filter value is entered 
       And Saved Filters Tab selected 
       Then no Filter pills are present`, async ({ mount, page }) => {
-    await mount("Filters/TabbedFilterContainer/MultipleTabbedFilterContainers");
+    await mount("Filtering/FilterPanels/TabbedFilterContainer/MultipleTabbedFilterContainers");
 
     const combobox = page.getByTestId("ccy-1").getByRole("combobox");
     await combobox.click();
@@ -97,7 +97,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
       Then the save dialog is displayed with focus in input
       Press Cancel, dialog is closed`, async ({ mount, page }) => {
     const component = await mount(
-      "Filters/TabbedFilterContainer/MultipleTabbedFilterContainers",
+      "Filtering/FilterPanels/TabbedFilterContainer/MultipleTabbedFilterContainers",
     );
 
     await page.getByTestId("ccy-1").getByRole("combobox").click();
@@ -129,7 +129,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
     page,
   }) => {
     const component = await mount(
-      "Filters/TabbedFilterContainer/MultipleTabbedFilterContainers",
+      "Filtering/FilterPanels/TabbedFilterContainer/MultipleTabbedFilterContainers",
     );
 
     const firstTabContainer = component.getByTestId("tc-1");
@@ -183,7 +183,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
       Then the filter name is allowed a max length of 25 characters
       `, async ({ mount, page }) => {
       const component = await mount(
-        "Filters/TabbedFilterContainer/SingleTabbedFilterContainers",
+        "Filtering/FilterPanels/TabbedFilterContainer/SingleTabbedFilterContainers",
       );
 
       await page.getByTestId("ccy-1").getByRole("combobox").click();
@@ -210,7 +210,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
       Then the filter name is allowed a max length of 25 characters
       `, async ({ mount, page }) => {
       const component = await mount(
-        "Filters/SavedFilters/SavedFilterPanel/SavedFilterPanelFiveFiltersCustomStyles",
+        "Filtering/SavedFilters/SavedFilterPanel/SavedFilterPanelFiveFiltersCustomStyles",
       );
 
       await page
@@ -240,7 +240,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
       Then the filter name is allowed a max length of 20 characters
       `, async ({ mount, page }) => {
       const component = await mount(
-        "Filters/TabbedFilterContainer/MultipleTabbedFilterContainers",
+        "Filtering/FilterPanels/TabbedFilterContainer/MultipleTabbedFilterContainers",
       );
 
       await page.getByTestId("ccy-1").getByRole("combobox").click();
@@ -267,7 +267,7 @@ test.describe("Given two TabbedFilterContainers with different values for filter
       Then the filter name is allowed a max length of 20 characters
       `, async ({ mount, page }) => {
       const component = await mount(
-        "Filters/SavedFilters/SavedFilterPanel/SavedFilterPanelOneFilter",
+        "Filtering/SavedFilters/SavedFilterPanel/SavedFilterPanelOneFilter",
       );
 
       await page
@@ -290,5 +290,39 @@ test.describe("Given two TabbedFilterContainers with different values for filter
         "A".repeat(20),
       );
     });
+  });
+});
+
+test.describe("Given a FilterProvider with a saved filter named 'Sterling'", () => {
+  test(`When a new filter is saved with the name 'Sterling'
+      Then it replaces the saved filter
+      And onFiltersSaved reports the change`, async ({ mount, page }) => {
+    await mount("Filtering/FilterPanels/TabbedFilterContainer/WithReportedSavedFilters");
+
+    await page.getByTestId("ccy-1").getByRole("combobox").click();
+    await page.getByRole("option").first().click();
+
+    await page
+      .getByTestId("tc-1")
+      .getByRole("button", { name: "save" })
+      .click();
+
+    const dialog = page.getByRole("dialog");
+    await dialog.getByPlaceholder("Please enter").fill("Sterling");
+    await dialog.getByRole("button", { name: "save" }).click();
+    await expect(dialog).not.toBeVisible();
+
+    const reportedFilters = page.getByTestId("reported-filters");
+    await expect(reportedFilters).not.toBeEmpty();
+    const filterDescriptors = JSON.parse(
+      (await reportedFilters.textContent()) ?? "",
+    );
+    const namedFilters = filterDescriptors.filter(
+      ({ filter }: { filter: { name?: string } | null }) =>
+        filter?.name === "Sterling",
+    );
+    expect(namedFilters).toHaveLength(1);
+    expect(namedFilters[0].id).not.toBe("filter-1");
+    expect(namedFilters[0].active).toBe(true);
   });
 });

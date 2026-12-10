@@ -21,7 +21,6 @@ import type {
   VuuLinkDescriptor,
   VuuMenu,
   VuuRange,
-  VuuEditValue,
   VuuRowDataItemType,
   VuuRpcViewportResponse,
   VuuSort,
@@ -53,6 +52,14 @@ import type {
   ValueListRenderer,
 } from "@vuu-ui/vuu-table-types";
 import type { PostMessageToClientCallback } from "@vuu-ui/vuu-data-remote";
+
+/**
+ * A value set by an edit in the UI. null clears the cell, which is allowed
+ * only in a column that is not required. The Vuu server has no null: a
+ * cleared cell is sent to the server as an empty string, and the server sends
+ * an empty string for a cell with no value.
+ */
+export declare type EditValue = VuuRowDataItemType | null;
 
 export declare type DataValueValidationSuccessResult = {
   ok: true;
@@ -560,7 +567,11 @@ export interface DataSourceConstructorProps
   viewport?: string;
 }
 
+export type VuuServerAuthMode = "token-exchange" | "vuu-login";
+
 export interface RemoteModuleConnection {
+  /** Default `token-exchange`. */
+  auth?: VuuServerAuthMode;
   connectionId: string;
   restUrl?: string;
   websocketUrl?: string;
@@ -735,7 +746,7 @@ export interface DataSourceBase<
   editCell?: (
     rowKey: string,
     column: string,
-    value: VuuEditValue,
+    value: EditValue,
   ) => Promise<RpcResult> | undefined;
   undoRowChange?: (key: string) => Promise<RpcResult> | undefined;
   /**

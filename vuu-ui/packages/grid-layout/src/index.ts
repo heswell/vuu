@@ -8,6 +8,7 @@ export {
   useOptionalDragContext,
 } from "./drag-drop-next/DragDropProviderNext";
 export {
+  TemplateDragSessionProvider,
   useTemplateDragState,
   type TemplateDragState,
 } from "./drag-drop-next/TemplateDragSession";
@@ -228,3 +229,4 @@ export type {
 export { layoutFromJson } from "./layoutFromJson";
 export { useDraggable } from "./useDraggable";
 export { GridPlaceholder } from "./GridPlaceholder";
+export { TabDialog } from "./TabDialog";

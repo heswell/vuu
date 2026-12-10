@@ -1,7 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../../../../../playwright/fixtures";
 
-const EXAMPLE = "Table/Editing/EditableInstrumentsCellBlockEditing";
+const EXAMPLE = "DataEditing/BuildingBlocks/Editing/EditableInstrumentsCellBlockEditing";
 
 /** The cell of a column in a data row; the first data row is 1. */
 const cell = (page: Page, row: number, column: string) =>
@@ -375,7 +375,7 @@ test.describe("Table cell block editing", () => {
     mount,
     page,
   }) => {
-    await mount("Table/Editing/EditableInstrumentsCellBlockSelection");
+    await mount("DataEditing/BuildingBlocks/Editing/EditableInstrumentsCellBlockSelection");
     await editMode(page);
     const before = await lotSizes(page, [1, 2]);
 
@@ -385,5 +385,32 @@ test.describe("Table cell block editing", () => {
       page.getByRole("textbox", { name: "Value for the selected cells" }),
     ).toHaveCount(0);
     expect(await lotSizes(page, [1, 2])).toEqual(before);
+  });
+
+  test("turning off cell block editing clears the selected block", async ({
+    mount,
+    page,
+  }) => {
+    // The gallery doesn't apply the example's stylesheet, which gives the
+    // table its height.
+    await page.addStyleTag({
+      content: `
+        .EditableTableWithFilters, .EditableTableWithFilters-main {
+          display: flex;
+          flex-direction: column;
+          height: 100%;
+        }
+      `,
+    });
+    await mount("DataEditing/EditableTable/WithFilters");
+    const cellBlockEditing = page.getByLabel("Cell block editing");
+    await cellBlockEditing.check();
+    await editMode(page);
+
+    await selectCells(page, [1, "lotSize"], [3, "lotSize"]);
+    await cellBlockEditing.uncheck();
+
+    await expect(page.locator(".vuuCellBlock")).toHaveCount(0);
+    await expect(page.locator(".vuu-cellblock-start")).toHaveCount(0);
   });
 });

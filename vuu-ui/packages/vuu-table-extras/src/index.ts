@@ -5,23 +5,23 @@ export * from "./cell-edit-validators";
 export * from "./cell-renderers";
 export * from "./column-expression-input";
 export * from "./column-formatting-settings";
-export type {
-  ColumnDisplayActionHandler,
-  TableSettingsActionHandler,
-} from "./column-menu/column-action-types";
-export { ColumnMenu } from "./column-menu/ColumnMenu";
-export { useColumnActions } from "./column-menu/useColumnActions";
 export {
   ColumnChangeSource,
+  type ColumnDisplayActionHandler,
+  type ColumnEvents,
+  ColumnMenu,
   ColumnModel,
+  type ColumnsChangeHandler,
   isColumnAdded,
   isColumnRemoved,
   isColumnsReordered,
   isColumnsReplaced,
   SelectedColumnChangeType,
-  type ColumnEvents,
-  type ColumnsChangeHandler,
-} from "./column-picker/ColumnModel";
+  TableProvider,
+  type TableSettingsActionHandler,
+  useColumnActions,
+  useTableContext,
+} from "@vuu-ui/vuu-table";
 export {
   ColumnPicker,
   type ColumnPickerProps,
@@ -50,8 +50,11 @@ export {
   type TabbedTableConfigPanelTab,
 } from "./tabbed-table-config-panel/TabbedTableConfigPanel";
 export { TabbedTableSettingsAction } from "./tabbed-table-config-panel/TabbedTableSettingsAction";
+export {
+  TableColumnsAction,
+  type TableColumnsActionProps,
+} from "./tabbed-table-config-panel/TableColumnsAction";
 export { TableFooter, TableFooterTray } from "./table-footer/TableFooter";
-export { TableProvider, useTableContext } from "./table-provider/TableProvider";
 export {
   defaultTableSettingsPermissions,
   TableSettingsPanel,

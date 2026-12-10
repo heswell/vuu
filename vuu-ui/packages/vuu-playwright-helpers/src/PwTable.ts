@@ -27,6 +27,8 @@ export interface ScrollPosition {
 
 // scroll positions are rounded by the browser
 const SCROLL_TOLERANCE = 1;
+// the table treats scroll positions this close to either end as at that end
+const SCROLL_END_TOLERANCE = 2;
 
 const byAriaRowIndex = (ariaRowIndex: number) =>
   `[aria-rowindex="${ariaRowIndex}"]:scope`;
@@ -47,7 +49,7 @@ const xpathStringLiteral = (value: string) => {
  *
  * @example
  * test("table renders instruments", async ({ mount, page }) => {
- *   await mount("Table/ContextMenu/LocalContextMenu");
+ *   await mount("Table/Tools/ContextMenu/LocalContextMenu");
  *   const table = new PwTable(page);
  *   await table.assertVisible();
  *   await expect(await table.cell("ric", 2)).toHaveText("AAOO.L");
@@ -209,40 +211,49 @@ export class PwTable extends PwComponent {
 
   /**
    * The table keeps the content container at the same proportional scroll
-   * position as the scrollbar container.
+   * position as the scrollbar container. When the scrollbar container is within
+   * tolerance of either end (browsers cannot always place it exactly at its max,
+   * e.g. Firefox above 2^24px), the content container is at that end.
    */
   private isContentScrollSynced(): Promise<boolean> {
-    return this.locator.evaluate((table, tolerance) => {
-      const scrollbar = table.querySelector(".vuuTable-scrollbarContainer");
-      const content = table.querySelector(".vuuTable-contentContainer");
-      if (!scrollbar || !content) {
-        return false;
-      }
-      const isSynced = (
-        sourcePos: number,
-        sourceMax: number,
-        targetPos: number,
-        targetMax: number,
-      ) => {
-        const expected =
-          sourceMax > 0 ? (sourcePos / sourceMax) * targetMax : 0;
-        return Math.abs(targetPos - expected) <= tolerance;
-      };
-      return (
-        isSynced(
-          scrollbar.scrollTop,
-          scrollbar.scrollHeight - scrollbar.clientHeight,
-          content.scrollTop,
-          content.scrollHeight - content.clientHeight,
-        ) &&
-        isSynced(
-          scrollbar.scrollLeft,
-          scrollbar.scrollWidth - scrollbar.clientWidth,
-          content.scrollLeft,
-          content.scrollWidth - content.clientWidth,
-        )
-      );
-    }, SCROLL_TOLERANCE);
+    return this.locator.evaluate(
+      (table, [tolerance, endTolerance]) => {
+        const scrollbar = table.querySelector(".vuuTable-scrollbarContainer");
+        const content = table.querySelector(".vuuTable-contentContainer");
+        if (!scrollbar || !content) {
+          return false;
+        }
+        const isSynced = (
+          sourcePos: number,
+          sourceMax: number,
+          targetPos: number,
+          targetMax: number,
+        ) => {
+          const expected =
+            sourceMax <= 0 || sourcePos < endTolerance
+              ? 0
+              : sourceMax - sourcePos < endTolerance
+                ? targetMax
+                : (sourcePos / sourceMax) * targetMax;
+          return Math.abs(targetPos - expected) <= tolerance;
+        };
+        return (
+          isSynced(
+            scrollbar.scrollTop,
+            scrollbar.scrollHeight - scrollbar.clientHeight,
+            content.scrollTop,
+            content.scrollHeight - content.clientHeight,
+          ) &&
+          isSynced(
+            scrollbar.scrollLeft,
+            scrollbar.scrollWidth - scrollbar.clientWidth,
+            content.scrollLeft,
+            content.scrollWidth - content.clientWidth,
+          )
+        );
+      },
+      [SCROLL_TOLERANCE, SCROLL_END_TOLERANCE],
+    );
   }
 
   /**
@@ -279,7 +290,7 @@ export class PwTable extends PwComponent {
    *
    * @example
    * test("edit bbg", async ({ mount, page }) => {
-   *   await mount("Table/Editing/EditableInstrumentsInlineEdit");
+   *   await mount("DataEditing/BuildingBlocks/Editing/EditableInstrumentsInlineEdit");
    *   await page.getByRole("radio", { name: "Edit" }).click();
    *   const table = new PwTable(page);
    *   const textbox = (await table.cell("bbg", 2)).getByRole("textbox");
@@ -382,7 +393,7 @@ export class PwTable extends PwComponent {
    *
    * @example
    * test("table loads", async ({ mount, page }) => {
-   *   await mount("Filters/FilterContainer/FilterContainerWithTable");
+   *   await mount("Filtering/FilterPanels/FilterContainer/FilterContainerWithTable");
    *   const table = new PwTable(page);
    *   await table.dataLoaded;
    * });
@@ -613,7 +624,7 @@ export class PwTable extends PwComponent {
    *
    * @example
    * test("first cell is editable", async ({ mount, page }) => {
-   *   await mount("Table/Editing/EditableInstruments");
+   *   await mount("DataEditing/BuildingBlocks/Editing/EditableInstruments");
    *   await page.getByRole("radio", { name: "Edit" }).click();
    *   const table = new PwTable(page);
    *   await table.assertCellIsEditable(2, 1, true, "AAOO L");
@@ -655,7 +666,7 @@ export class PwTable extends PwComponent {
    *
    * @example
    * test("editable cell value", async ({ mount, page }) => {
-   *   await mount("Table/Editing/EditableInstruments");
+   *   await mount("DataEditing/BuildingBlocks/Editing/EditableInstruments");
    *   await page.getByRole("radio", { name: "Edit" }).click();
    *   const table = new PwTable(page);
    *   await table.assertCellValue(2, 1, "AAOO L", "textbox");
@@ -732,7 +743,7 @@ export class PwTable extends PwComponent {
    *
    * @example
    * test("click focuses editable cell", async ({ mount, page }) => {
-   *   await mount("Table/Editing/EditableInstruments");
+   *   await mount("DataEditing/BuildingBlocks/Editing/EditableInstruments");
    *   await page.getByRole("radio", { name: "Edit" }).click();
    *   const table = new PwTable(page);
    *   const cell = table.locateCell(3, 3);
@@ -775,7 +786,7 @@ export class PwTable extends PwComponent {
    *
    * @example
    * test("Enter starts editing, Escape stops", async ({ mount, page }) => {
-   *   await mount("Table/Editing/EditableInstruments");
+   *   await mount("DataEditing/BuildingBlocks/Editing/EditableInstruments");
    *   await page.getByRole("radio", { name: "Edit" }).click();
    *   const table = new PwTable(page);
    *   const cell = table.locateCell(3, 3);

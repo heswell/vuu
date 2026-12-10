@@ -45,6 +45,7 @@ const __dirname = path.join(cwd, ".showcase/dev");
 function cssInline(): PluginOption {
   const exclude = ["**/**.stories.tsx"];
   const include = [
+    "**/packages/core/**/*.{tsx,jsx}",
     "**/packages/grid-layout/**/*.{tsx,jsx}",
     "**/packages/vuu-chart/**/*.{tsx,jsx}",
     "**/packages/vuu-context-menu/**/*.{tsx,jsx}",
@@ -57,6 +58,8 @@ function cssInline(): PluginOption {
     "**/packages/vuu-table/**/*.{tsx,jsx}",
     "**/packages/vuu-table-extras/**/*.{tsx,jsx}",
     "**/packages/vuu-ui-controls/**/*.{tsx,jsx}",
+    "**/packages/workspace/**/*.{tsx,jsx}",
+    "**/tools/explorer/src/**/*.{tsx,jsx}",
   ];
   const filter = createFilter(include, exclude);
 
